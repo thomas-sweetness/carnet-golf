@@ -80,7 +80,9 @@
     sunrise: '<path d="M3 18h18"/><path d="M7 18a5 5 0 0 1 10 0"/><path d="M12 3v6"/><path d="M9 6l3-3 3 3"/>',
     sunset: '<path d="M3 18h18"/><path d="M7 18a5 5 0 0 1 10 0"/><path d="M12 9V3"/><path d="M9 6l3 3 3-3"/>',
     dusk: '<path d="M3 18h18"/><path d="M5 21h14"/><path d="M16 9.5A4.5 4.5 0 1 1 11.5 5a3.5 3.5 0 0 0 4.5 4.5z"/>',
-    stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>'
+    stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+    alert: '<path d="M12 3.5 2.5 20h19L12 3.5z"/><path d="M12 10v4.5"/><path d="M12 17.3v.2"/>',
+    sat: '<path d="M5 12a7 7 0 0 1 7-7"/><path d="M8.5 12A3.5 3.5 0 0 1 12 8.5"/><circle cx="12" cy="12" r="1.3"/><path d="M12 12l7 7"/><path d="M15 19h4v-4"/>'
   };
   function ic(name, cls) { return '<svg class="i ' + (cls || "") + '" viewBox="0 0 24 24">' + (P[name] || "") + "</svg>"; }
 
@@ -1340,7 +1342,13 @@
   // =====================================================================
   // Partie en cours
   // =====================================================================
-  var map = null, layers = null, target = null, editMode = false, editPoint = "tee", lastFitKey = "", wakeLock = null, isFull = false;
+  var map = null, layers = null, target = null, editMode = false, editPoint = "tee", lastFitKey = "", wakeLock = null, isFull = false, bubble = null;
+  // Retour sur l'appli (écran rallumé) : on reprend l'écran allumé et on recale la carte
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState !== "visible" || !round || !map) return;
+    if ("wakeLock" in navigator && !wakeLock) navigator.wakeLock.request("screen").then(function (w) { wakeLock = w; w.addEventListener("release", function () { wakeLock = null; }); }).catch(function () {});
+    setTimeout(function () { if (map) map.invalidateSize(); }, 150);
+  });
   var POINTS = [
     { k: "tee", label: "Départ", color: "#f4f1e4", text: "#1c2318", short: "D" },
     { k: "f", label: "Avant green", color: "#35b872", text: "#fff", short: "A" },
@@ -1382,10 +1390,11 @@
     var tab = prm.tab || "map";
     page('<div class="play-head"><button class="icon-btn" id="pHome" aria-label="Accueil">' + ic("back") + '</button><div class="hole-badge num" id="pNum"></div>' +
       '<div class="play-info"><div class="a" id="pA"></div><div class="b" id="pB"></div></div>' +
+      '<div class="play-tabs" id="pTabs"><button data-t="map" aria-label="GPS">' + ic("map") + '</button><button data-t="score" aria-label="Score du trou">' + ic("edit") + '</button><button data-t="card" aria-label="Carte de score">' + ic("list") + "</button></div>" +
       '<button class="icon-btn stop-btn" id="pStop" aria-label="Arrêter la partie">' + ic("stop") + "</button></div>" +
-      '<div class="play-tabs" id="pTabs"><button data-t="map">' + ic("map") + '<span>GPS</span></button><button data-t="score">' + ic("edit") + '<span>Score du trou</span></button><button data-t="card">' + ic("list") + "<span>Carte de score</span></button></div>" +
       '<div id="pBody"></div>' +
-      '<div class="play-bar"><div class="inner"><button id="pPrev">' + ic("back") + 'Trou</button><button class="main" id="pNext">Trou suivant' + ic("next") + "</button></div></div>", "has-bar");
+      '<div class="play-bar"><div class="inner"><button id="pPrev">' + ic("back") + 'Trou</button><button class="main" id="pNext">Trou suivant' + ic("next") + "</button></div></div>", "has-bar play-v");
+    document.body.classList.toggle("pm", tab === "map");
     $$("#pTabs button").forEach(function (b) {
       b.classList.toggle("on", b.getAttribute("data-t") === tab);
       b.addEventListener("click", function () { go("play", { tab: b.getAttribute("data-t") }, true); });
@@ -1402,7 +1411,7 @@
       checkGreen();
       if ((current.params.tab || "map") === "map") renderMapContent(false);
     }];
-    if ("wakeLock" in navigator) navigator.wakeLock.request("screen").then(function (w) { wakeLock = w; }).catch(function () {});
+    if ("wakeLock" in navigator) navigator.wakeLock.request("screen").then(function (w) { wakeLock = w; w.addEventListener("release", function () { wakeLock = null; }); }).catch(function () {});
     if (tab === "map") renderMapTab();
     else if (tab === "score") renderScoreTab();
     else renderCardTab();
@@ -1413,6 +1422,8 @@
       gpsListeners = [];
       if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
       if (map) { map.remove(); map = null; }
+      document.body.classList.remove("pm");
+      bubble = null;
     };
   };
   function nextHole() {
@@ -1450,10 +1461,10 @@
     var h = curHole();
     $("#pNum").textContent = round.holeIndex + 1;
     var len = hd[round.course.tee];
-    $("#pA").textContent = "Par " + h.par + (hd.i ? " · index " + hd.i : "") + (len ? " · " + len + " m" : "");
+    $("#pA").textContent = "Par " + h.par + (len ? " · " + len + " m" : "");
     var pt = playedTotals();
     var extra = round.format === "stableford" ? totalPoints() + " pts" : signed(pt.s - pt.p);
-    $("#pB").textContent = c.short + (hd.loopName ? " · " + hd.loopName : "") + " · " + extra;
+    $("#pB").textContent = (hd.i ? "Idx " + hd.i + " · " : "") + extra + " · " + c.short + (hd.loopName ? " · " + hd.loopName : "");
     $("#pPrev").disabled = round.holeIndex === 0;
     $("#pNext").innerHTML = !h.done ? ic("edit") + "Valider le trou" : round.holeIndex >= round.holes.length - 1 ? ic("check") + "Terminer" : "Trou suivant" + ic("next");
   }
@@ -1589,15 +1600,17 @@
 
   // ---------- Onglet carte ----------
   function renderMapTab() {
+    bubble = null;
     $("#pBody").innerHTML =
-      '<div id="mEmpty"></div>' +
-      '<div class="dist-row"><div class="dist-main"><div class="big num"><span id="dC">—</span><small> m</small></div><div class="lbl">Centre du green</div></div>' +
-      '<div class="dist-side"><div><span class="l">Fond</span><span class="v num" id="dB">—</span></div><div><span class="l">Avant</span><span class="v num" id="dF">—</span></div></div></div>' +
-      '<div class="status-line"><span id="gSt"><span class="dot"></span>GPS en attente</span><span id="gOr"></span></div>' +
-      '<div id="caddie"></div><div class="haz" id="haz"></div>' +
       '<div class="map-wrap" id="mapWrap"><div id="map"></div>' +
+      '<div class="ov-top"><div class="ov-d"><div class="c num"><span id="dC">—</span><small>m</small></div><span class="lbl">centre</span>' +
+      '<div class="fb"><span>Fond <b class="num" id="dB">—</b></span><span>Avant <b class="num" id="dF">—</b></span></div></div>' +
+      '<div class="ov-sub"><span id="caddie"></span><span class="haz" id="haz"></span></div></div>' +
+      '<div class="ov-badges" id="ovBadges"></div><div class="ov-bubble" id="ovBubble"></div>' +
       '<div class="fs-top" id="fsTop"></div>' +
-      '<div class="map-tools"><button class="map-tool" id="mFull" aria-label="Plein écran">' + ic("expand") + '</button><button class="map-tool" id="mCompass" aria-label="Boussole">' + ic("compass") + "</button></div>" +
+      '<div class="map-tools"><button class="map-tool" id="mFull" aria-label="Plein écran">' + ic("expand") + '</button><button class="map-tool" id="mCompass" aria-label="Boussole">' + ic("compass") + "</button>" +
+      '<button class="map-tool" id="mRecenter" aria-label="Recentrer">' + ic("locate") + '</button><button class="map-tool" id="mEdit" aria-label="Placer les points">' + ic("pin") + "</button>" +
+      '<button class="map-tool" id="mClear" aria-label="Effacer la cible">' + ic("target") + "</button></div>" +
       '<button class="fs-exit" id="fsExit">' + ic("shrink") + "Quitter</button>" +
       '<div class="fs-bottom" id="fsBottom"></div></div>' +
       '<div id="shotZone"></div>' +
@@ -1621,6 +1634,15 @@
     on("mFull", "click", function () { setFull(true); });
     on("fsExit", "click", function () { setFull(false); });
     on("mCompass", "click", toggleCompass);
+    on("mRecenter", "click", function () { fitHole(holeGeo(round.course.id, curKey())); });
+    on("mClear", "click", function () { target = null; renderMapContent(false); });
+    on("mEdit", "click", function () {
+      editMode = true; target = null; bubble = null;
+      if (isFull) setFull(false);
+      var g = holeGeo(round.course.id, curKey());
+      editPoint = !g.tee ? "tee" : (!g.c ? "c" : "f");
+      renderMapContent(false);
+    });
     lastFitKey = "";
     renderMapContent(true);
   }
@@ -1653,20 +1675,30 @@
     $("#dC").textContent = tC;
     $("#dF").textContent = tF;
     $("#dB").textContent = tB;
-    var st = $("#gSt");
-    if (gpsError === "refus") st.innerHTML = '<span class="dot warn"></span>Localisation refusée';
-    else if (!me) st.innerHTML = '<span class="dot warn"></span>Recherche du GPS…';
-    else st.innerHTML = '<span class="dot ' + (me.acc <= 15 ? "ok" : "warn") + '"></span>GPS ± ' + Math.round(me.acc) + " m";
-    $("#gOr").textContent = !o ? "" : o.kind === "me" ? "depuis ta position" : "depuis le départ";
+    document.body.classList.toggle("pm", !editMode);
+    // Précision du GPS et alertes : petites icônes sur la carte, détail dans une bulle
+    var gpsCls = gpsError === "refus" || !me ? "bad" : me.acc <= 15 ? "ok" : "warn";
+    var gpsTxt = gpsError === "refus" ? "Localisation refusée : autorise la position pour l'appli dans les réglages du téléphone." :
+      !me ? "Recherche du GPS…" : "GPS ± " + Math.round(me.acc) + " m" + (me.acc > 15 ? " : précision moyenne, les distances peuvent varier." : ".");
+    if (o) gpsTxt += "<br>Distances mesurées " + (o.kind === "me" ? "depuis ta position." : "depuis le départ.");
+    var alerts = [];
+    if (gpsError === "refus") alerts.push("Localisation refusée : les distances partent du départ.");
+    if (!g.c) alerts.push("Le green de ce trou n'est pas encore placé. Touche le bouton " + ic("pin") + " sur la carte pour placer les points.");
+    if (bubble === "alert" && !alerts.length) bubble = null;
+    $("#ovBadges").innerHTML = editMode ? "" : '<button class="ov-badge gps ' + gpsCls + (bubble === "gps" ? " on" : "") + '" id="bGps" aria-label="Précision du GPS">' + ic("sat") + "<i></i></button>" +
+      (alerts.length ? '<button class="ov-badge alert' + (bubble === "alert" ? " on" : "") + '" id="bAlert" aria-label="Alertes">' + ic("alert") + "</button>" : "");
+    var bb = $("#ovBubble");
+    bb.innerHTML = editMode || !bubble ? "" : (bubble === "gps" ? gpsTxt : alerts.join("<hr>"));
+    bb.classList.toggle("on", !!bb.innerHTML);
+    on("bGps", "click", function () { bubble = bubble === "gps" ? null : "gps"; renderMapContent(false); });
+    on("bAlert", "click", function () { bubble = bubble === "alert" ? null : "alert"; renderMapContent(false); });
+    bb.onclick = function () { bubble = null; renderMapContent(false); };
+    $("#mClear").style.display = target && !editMode ? "" : "none";
     // Caddie
     var tf = targetFrom(g);
     var sug = suggestClub(target && tf ? distM(tf.pos, target) : dC);
-    $("#caddie").innerHTML = sug && !editMode ? '<div class="caddie"><span class="ic">' + ic("club") + "</span><span>Club conseillé : <b>" + esc(sug.c.name) + "</b> <span class=\"muted\">(" + sug.d + " m" +
-      (target ? ", jusqu'à la cible" : "") + ")</span></span></div>" : "";
+    $("#caddie").innerHTML = sug && !editMode ? '<span class="chip-ov cad">' + ic("club") + "<b>" + esc(sug.c.name) + "</b>" + sug.d + " m" + (target ? " (cible)" : "") + "</span>" : "";
     renderHazards(holeHazards(cid, key), o, g);
-    var em = $("#mEmpty");
-    em.innerHTML = !g.c && !editMode ? '<div class="caddie" style="background:var(--primary-soft)"><span class="ic" style="color:var(--primary)">' + ic("pin") +
-      "</span><span>Le green de ce trou n'est pas encore placé. Touche <b>Placer les points</b> sous la carte.</span></div>" : "";
     // Plein écran : distances en haut, actions en bas
     var green = onGreen(g) && !curHole().done;
     $("#fsTop").innerHTML = '<div class="fs-hole"><b class="num">' + (round.holeIndex + 1) + "</b><span>Par " + curHole().par + "</span></div>" +
@@ -1704,10 +1736,10 @@
       var vb = toXY(o.pos, z.b);
       return { z: z, ahead: vb[0] * u[0] + vb[1] * u[1], df: distM(o.pos, z.f), db: distM(o.pos, z.b) };
     }).filter(function (r) { return r.ahead > 0; }).sort(function (a, b) { return a.df - b.df; }).slice(0, 4);
-    box.innerHTML = rows.map(function (r) {
-      return '<div class="haz-row"><span class="n">' + (r.z.t === "w" ? HZ_IC.w : HZ_IC.s) +
-        (r.z.t === "w" ? "Eau" : "Bunker") + (r.z.s ? " " + esc(r.z.s) : "") + '</span><span class="d num">' + Math.round(r.df) + " <small>/</small> " + Math.round(r.db) + " <small>m</small></span></div>";
-    }).join("") + (rows.length ? '<div class="muted small" style="margin:0 4px">Obstacles devant toi : pour l\'atteindre / pour le passer</div>' : "");
+    box.innerHTML = rows.slice(0, 3).map(function (r) {
+      return '<span class="chip-ov" title="' + (r.z.t === "w" ? "Eau" : "Bunker") + (r.z.s ? " " + esc(r.z.s) : "") + ' : pour l\'atteindre / pour le passer">' + (r.z.t === "w" ? HZ_IC.w : HZ_IC.s) +
+        '<span class="num">' + Math.round(r.df) + "<small>/</small>" + Math.round(r.db) + "</span></span>";
+    }).join("");
   }
   function drawLayers(g, o, cid, key) {
     layers.clearLayers();
@@ -1759,13 +1791,13 @@
       // trou vers le haut : départ (ou ta position) en bas, green en haut
       if (!compassOn) map.setBearing(-headingTo(from, g.c));
       var L_ = Math.max(60, distM(from, to));
-      var sz = map.getSize(), h = Math.max(150, sz.y - (isFull ? 230 : 50));
+      var sz = map.getSize(), h = Math.max(150, sz.y - (isFull ? 230 : editMode ? 50 : 150));
       var mid = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
       var z = Math.log(156543.03 * Math.cos(mid[0] * Math.PI / 180) * h / (L_ * 1.12)) / Math.LN2;
       z = Math.max(14, Math.min(19, Math.floor(z * 4) / 4));
-      if (isFull) {
+      if (isFull || !editMode) {
         // laisse la place au bandeau des distances en haut
-        var shift = 90 * 156543.03 * Math.cos(mid[0] * Math.PI / 180) / Math.pow(2, z);
+        var shift = (isFull ? 90 : 55) * 156543.03 * Math.cos(mid[0] * Math.PI / 180) / Math.pow(2, z);
         var u = toXY(from, to), n = Math.hypot(u[0], u[1]) || 1;
         mid = fromXY(mid, [u[0] / n * shift, u[1] / n * shift]);
       }
@@ -1838,6 +1870,7 @@
   var tapTimer = null;
   function onMapClick(e) {
     var p = [e.latlng.lat, e.latlng.lng];
+    bubble = null;
     if (editMode) {
       setGeoPoint(editPoint, p);
       var i = POINTS.map(function (x) { return x.k; }).indexOf(editPoint);
@@ -1922,25 +1955,15 @@
     var s = openShot();
     var all = holeShots(round.holeIndex);
     var done = all.filter(function (x) { return x.end && x.d; });
-    var info = (all.length ? "<b>" + all.length + " coup" + (all.length > 1 ? "s" : "") + "</b> enregistré" + (all.length > 1 ? "s" : "") + " sur ce trou" : "Avant chaque coup, touche « Je tape d'ici » et choisis ton club.") +
-      (done.length ? "<br>" + done.map(function (x) { return esc((clubById(x.club) || {}).name || "?") + " " + x.d + " m"; }).join(" · ") : "") +
-      (s ? "<br>" + esc((clubById(s.club) || {}).name || "?") + " en cours : mesuré au prochain coup ou à l'arrivée sur le green." : "");
-    z.innerHTML = (green ? '<button class="btn gold big-act" id="valHere">' + ic("edit") + "Valider le trou</button>" : "") +
-      '<button class="btn big-act' + (green ? " ghost" : "") + '" id="shotHere">' + ic("swing") + "Je tape d'ici</button>" +
-      '<div class="shot-info">' + info + (s ? ' <button class="link-btn" id="shotUndo">Annuler ce coup</button>' : "") + "</div>" +
-      '<div class="map-mini"><button class="btn ghost sm" id="mRecenter">' + ic("locate") + 'Recentrer</button><button class="btn ghost sm" id="mClear">Effacer la cible</button><button class="btn ghost sm" id="mEdit">' + ic("pin") + "Placer les points</button></div>";
+    var info = all.length ? "<b>" + all.length + " coup" + (all.length > 1 ? "s" : "") + "</b>" +
+      (done.length ? " · " + done.map(function (x) { return esc((clubById(x.club) || {}).name || "?") + " " + x.d + " m"; }).join(" · ") : "") +
+      (s ? " · " + esc((clubById(s.club) || {}).name || "?") + " en cours" : "") : "Avant chaque coup, touche « Je tape d'ici » et choisis ton club.";
+    z.innerHTML = '<div class="shot-info">' + info + (s ? ' <button class="link-btn" id="shotUndo">Annuler</button>' : "") + "</div>" +
+      '<div class="shot-acts' + (green ? " two" : "") + '">' + (green ? '<button class="btn gold big-act" id="valHere">' + ic("edit") + "Valider</button>" : "") +
+      '<button class="btn big-act' + (green ? " ghost" : "") + '" id="shotHere">' + ic("swing") + "Je tape d'ici</button></div>";
     on("shotHere", "click", shotHere);
     on("valHere", "click", openValidation);
     on("shotUndo", "click", function () { closeOpenShot(false); toast("Coup annulé"); renderMapContent(false); });
-    on("mRecenter", "click", function () { fitHole(holeGeo(round.course.id, curKey())); });
-    on("mClear", "click", function () { target = null; renderMapContent(false); });
-    on("mEdit", "click", function () {
-      editMode = true; target = null;
-      if (isFull) setFull(false);
-      var g = holeGeo(round.course.id, curKey());
-      editPoint = !g.tee ? "tee" : (!g.c ? "c" : "f");
-      renderMapContent(false);
-    });
   }
   function renderEditZone() {
     var z = $("#editZone");
