@@ -60,6 +60,9 @@
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); }
 /* pas de zoom de la page (double tap, pincement) : seule la carte zoome */
 html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* appli, pas page web : un appui long sur un texte ne sélectionne rien et n'ouvre pas le menu Copier / Rechercher */
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 body {
   font-family: "Plus Jakarta Sans", ui-sans-serif, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-tap-highlight-color: transparent;
