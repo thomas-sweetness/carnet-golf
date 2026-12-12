@@ -81,6 +81,7 @@
     sunset: '<path d="M3 18h18"/><path d="M7 18a5 5 0 0 1 10 0"/><path d="M12 9V3"/><path d="M9 6l3 3 3-3"/>',
     dusk: '<path d="M3 18h18"/><path d="M5 21h14"/><path d="M16 9.5A4.5 4.5 0 1 1 11.5 5a3.5 3.5 0 0 0 4.5 4.5z"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+    close: '<path d="M6 6l12 12"/><path d="M18 6L6 18"/>',
     alert: '<path d="M12 3.5 2.5 20h19L12 3.5z"/><path d="M12 10v4.5"/><path d="M12 17.3v.2"/>',
     sat: '<path d="M5 12a7 7 0 0 1 7-7"/><path d="M8.5 12A3.5 3.5 0 0 1 12 8.5"/><circle cx="12" cy="12" r="1.3"/><path d="M12 12l7 7"/><path d="M15 19h4v-4"/>'
   };
@@ -1391,7 +1392,7 @@
     page('<div class="play-head"><button class="icon-btn" id="pHome" aria-label="Accueil">' + ic("back") + '</button><div class="hole-badge num" id="pNum"></div>' +
       '<div class="play-info"><div class="a" id="pA"></div><div class="b" id="pB"></div></div>' +
       '<div class="play-tabs" id="pTabs"><button data-t="map" aria-label="GPS">' + ic("map") + '</button><button data-t="score" aria-label="Score du trou">' + ic("edit") + '</button><button data-t="card" aria-label="Carte de score">' + ic("list") + "</button></div>" +
-      '<button class="icon-btn stop-btn" id="pStop" aria-label="Arrêter la partie">' + ic("stop") + "</button></div>" +
+      '<button class="icon-btn stop-btn" id="pStop" aria-label="Arrêter la partie">' + ic("close") + "</button></div>" +
       '<div id="pBody"></div>' +
       '<div class="play-bar"><div class="inner"><button id="pPrev">' + ic("back") + 'Trou</button><button class="main" id="pNext">Trou suivant' + ic("next") + "</button></div></div>", "has-bar play-v");
     document.body.classList.toggle("pm", tab === "map");
