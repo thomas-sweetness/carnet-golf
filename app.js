@@ -440,6 +440,7 @@
       esc(rc.short + (rc.optLabel ? " · " + rc.optLabel : "")) + " · trou " + (round.holeIndex + 1) + "/" + round.holes.length + "</span></span>" +
       '<span style="margin-left:auto">' + ic("next") + "</span></button>" : "";
     var nt = nextTaskAny();
+    var tw = trainWeek(), tt = tw.ses.filter(function (s) { return s.day === tw.today && !s.done; })[0];
     var idx = profile.index != null && profile.index !== "" ? ' · <b class="idx">Index ' + fmtIndex(profile.index) + "</b>" : "";
     page('<div class="home-head"><div class="hello">' + greeting() + " " + esc(profile.name) + "<small>" + esc(today) + idx + "</small></div>" +
       '<button class="icon-btn" data-go="settings" aria-label="Réglages">' + ic("gear") + "</button></div>" +
@@ -449,7 +450,7 @@
       '<button class="tile wide play" data-go="newround"><span class="ic">' + ic("flag") + '</span><span><span class="lb">Jouer une partie</span>' +
       '<span class="ds">Entraînement ou compétition, 9 ou 18 trous</span></span><span class="go">' + ic("next") + "</span></button>" +
       '<button class="tile" data-go="train"><span class="ic">' + ic("target") + '</span><span><span class="lb">Entraînement</span><span class="ds">' +
-      esc(nt ? nt.sectorLabel + " · " + shorten(nt.task.text, 38) : "Secteurs et plans") + "</span></span></button>" +
+      esc(tt ? "Aujourd'hui · " + shorten(tt.body, 38) : nt ? nt.sectorLabel + " · " + shorten(nt.task.text, 38) : "Secteurs et plans") + "</span></span></button>" +
       '<button class="tile" data-go="clubs"><span class="ic gold">' + ic("club") + '</span><span><span class="lb">Mes clubs</span><span class="ds">Distances de chaque club</span></span></button>' +
       '<button class="tile" data-go="carnet"><span class="ic gold">' + ic("book") + '</span><span><span class="lb">Carnet de parcours</span><span class="ds">' +
       COURSE_IDS.length + " parcours, notes par trou</span></span></button>" +
@@ -749,7 +750,7 @@
       var t = ln.trim();
       var mh = t.match(/^(#{1,4})\s+(.*)$/);
       if (mh) {
-        if (mh[1].length <= 2) { h2 = mh[2]; h3 = ""; } else h3 = mh[2];
+        if (mh[1].length <= 2) { h2 = mh[2]; h3 = ""; week = null; } else h3 = mh[2];
         tableHead = null;
         return;
       }
@@ -812,18 +813,18 @@
     if (now >= end) return "passe";
     return "en-cours";
   }
-  // Prochaine tâche d'un secteur : d'abord les tâches en retard ou de la semaine, sinon la prochaine à venir
+  // Prochaine tâche d'un secteur : d'abord la semaine en cours, puis les semaines à venir, les semaines passées en dernier
   function nextTasks(sectorId) {
     var out = [];
     allPlans().forEach(function (p) {
       parsePlan(p).tasks.forEach(function (t) {
         if (sectorId && t.sectors.indexOf(sectorId) < 0) return;
-        if (t.doneInFile || isDone(p.id, t.key)) return;
+        if (isTaskDone(p.id, t)) return;
         var st = weekStatus(t.week);
-        out.push({ plan: p, task: t, st: st, order: st === "passe" ? 0 : st === "en-cours" ? 1 : st === "futur" ? 2 : 3, date: t.week && t.week.date ? +t.week.date : 0 });
+        out.push({ plan: p, task: t, st: st, order: st === "en-cours" ? 0 : st === "futur" ? 1 : st === "passe" ? 3 : 2, date: t.week && t.week.date ? +t.week.date : 0 });
       });
     });
-    out.sort(function (a, b) { return a.order - b.order || a.date - b.date; });
+    out.sort(function (a, b) { return a.order - b.order || (a.order === 3 ? b.date - a.date : a.date - b.date); });
     return out;
   }
   function nextTaskAny() {
@@ -833,6 +834,403 @@
     return n;
   }
 
+  // =====================================================================
+  // Semaine d'entraînement : séances par jour, déplacements, notes, résultats
+  // =====================================================================
+  var DAY_NAMES = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
+  var DAY_SHORT = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+  function cap(s) { s = String(s).trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function ensureTrain() {
+    plansState.checks = plansState.checks || {};
+    plansState.moves = plansState.moves || {};
+    plansState.notes = plansState.notes || {};
+    plansState.results = plansState.results || [];
+  }
+  // La journée de golf bascule à 4 h : une saisie après minuit compte encore pour la veille
+  function trainToday() { var d = new Date(); if (d.getHours() < 4) d.setDate(d.getDate() - 1); d.setHours(0, 0, 0, 0); return d; }
+  function dayIdx(d) { return (d.getDay() + 6) % 7; }
+  function addDays(d, n) { var x = new Date(d); x.setDate(x.getDate() + n); return x; }
+  function ymd(d) { return d.getFullYear() + ("0" + (d.getMonth() + 1)).slice(-2) + ("0" + d.getDate()).slice(-2); }
+  // « Lundi et jeudi : échelle wedges… » → jours [0, 3] et le texte sans le préfixe
+  function taskDays(text) {
+    var m = String(text).match(/^([^:]{2,50}?)\s*:\s*(.+)$/);
+    if (!m) return { days: [], body: text };
+    var days = [];
+    DAY_NAMES.forEach(function (n, i) { if (new RegExp("\\b" + n, "i").test(m[1])) days.push(i); });
+    return days.length ? { days: days, body: cap(m[2]) } : { days: [], body: text };
+  }
+  // Colonne « Jour » de la semaine type : « Lun », « Sam/Dim »…
+  function rowDays(cell) {
+    var c = String(cell).toLowerCase(), out = [];
+    ["lun", "mar", "mer", "jeu", "ven", "sam", "dim"].forEach(function (a, i) { if (new RegExp("\\b" + a).test(c)) out.push(i); });
+    return out;
+  }
+  function isTaskDone(pid, t) {
+    if (t.doneInFile || isDone(pid, t.key)) return true;
+    var td = taskDays(t.text);
+    return td.days.length > 0 && td.days.every(function (d) { return isDone(pid, t.key + "@" + d); });
+  }
+  function sesDone(s) { return isDone(s.pid, s.id) || (s.key && s.key !== s.id && isDone(s.pid, s.key)) || (s.task && s.id === s.key && isTaskDone(s.pid, s.task)); }
+  function setSession(s, v) {
+    var c = plansState.checks[s.pid] = plansState.checks[s.pid] || {};
+    var occ = s.task ? taskDays(s.task.text).days.map(function (d) { return s.key + "@" + d; }) : [];
+    if (v) c[s.id] = new Date().toISOString();
+    else {
+      delete c[s.id];
+      if (s.id === s.key) occ.forEach(function (k) { delete c[k]; });
+      else if (s.key && c[s.key]) { var at = c[s.key]; delete c[s.key]; occ.forEach(function (k) { if (k !== s.id) c[k] = at; }); }
+    }
+    persist("plans");
+  }
+  function mkSes(pid, t, id, body, origin, extra) {
+    var mv = plansState.moves[pid] && plansState.moves[pid][id];
+    var s = { pid: pid, task: t, key: t ? t.key : null, id: id, text: t ? t.text : body, body: body, origin: origin, day: mv != null ? mv : origin };
+    s.sectors = t ? t.sectors : sectorsOf(body);
+    s.tests = testsOf(s.text);
+    if (extra) Object.keys(extra).forEach(function (k) { s[k] = extra[k]; });
+    s.done = sesDone(s);
+    return s;
+  }
+  // La semaine en cours : séances du plan rangées par jour, et semaine type sur les jours que le plan laisse libres
+  function trainWeek() {
+    ensureTrain();
+    var t0 = trainToday(), mon = addDays(t0, -dayIdx(t0));
+    var plan = null, week = null, pp = null;
+    allPlans().some(function (p) {
+      var q = parsePlan(p);
+      var w = q.weeks.filter(function (w) { return w.date && t0 >= w.date && t0 < addDays(w.date, 7); })[0];
+      if (w) { plan = p; week = w; pp = q; return true; }
+      return false;
+    });
+    var ses = [], rest = {};
+    if (plan) pp.tasks.forEach(function (t) {
+      if (t.week !== week) return;
+      var td = taskDays(t.text);
+      if (td.days.length) td.days.forEach(function (d) { ses.push(mkSes(plan.id, t, t.key + "@" + d, td.body, d)); });
+      else ses.push(mkSes(plan.id, t, t.key, t.text, -1));
+    });
+    var rp = plan && pp.rows.length ? plan : allPlans().filter(function (p) { return parsePlan(p).rows.length; })[0];
+    if (rp) parsePlan(rp).rows.forEach(function (r) {
+      rowDays(r.day).forEach(function (d) {
+        if (ses.some(function (s) { return s.origin === d; })) return;
+        if (/\brepos\b|^off\b/i.test(r.text)) { rest[d] = true; return; }
+        ses.push(mkSes(rp.id, null, "st-" + ymd(mon) + "-" + d, r.text, d, { type: true }));
+      });
+    });
+    return { plan: plan, week: week, mon: mon, today: dayIdx(t0), ses: ses, rest: rest };
+  }
+  // Semaines passées : les tâches du plan, sans jour, à cocher quand elles sont faites
+  function pastWeeks(mon) {
+    var out = [];
+    allPlans().forEach(function (p) {
+      var q = parsePlan(p);
+      q.weeks.forEach(function (w) {
+        if (!w.date || addDays(w.date, 7) > mon) return;
+        var list = q.tasks.filter(function (t) { return t.week === w; }).map(function (t) { return mkSes(p.id, t, t.key, t.text, -1, { past: true }); });
+        if (list.length) out.push({ plan: p, week: w, ses: list });
+      });
+    });
+    out.sort(function (a, b) { return b.week.date - a.week.date; });
+    return out;
+  }
+  function nextWeek(mon) {
+    var nm = addDays(mon, 7), res = null;
+    allPlans().some(function (p) {
+      var q = parsePlan(p);
+      var w = q.weeks.filter(function (w) { return w.date && w.date >= nm && w.date < addDays(nm, 7); })[0];
+      if (w) res = { plan: p, week: w, tasks: q.tasks.filter(function (t) { return t.week === w; }) };
+      return !!w;
+    });
+    return res;
+  }
+  function moveSes(s, d) {
+    var m = plansState.moves[s.pid] = plansState.moves[s.pid] || {};
+    if (d === s.origin) delete m[s.id]; else m[s.id] = d;
+  }
+  // « Je la fais aujourd'hui » : la séance prend la place du jour, celles prévues ce jour-là passent « sans jour »
+  function doToday(s, wk) {
+    var bumped = wk.ses.filter(function (x) { return x.day === wk.today && !x.done && x.id !== s.id; });
+    bumped.forEach(function (x) { moveSes(x, -1); });
+    moveSes(s, wk.today);
+    persist("plans");
+    toast(bumped.length ? "C'est pour aujourd'hui. La séance prévue passe dans « Sans jour fixé »" : "C'est pour aujourd'hui");
+  }
+  function sesNote(s) { var n = plansState.notes[s.pid]; return n && n[s.id] ? n[s.id] : null; }
+  function sesResults(s) { return plansState.results.filter(function (r) { return r.pid === s.pid && r.sid === s.id; }); }
+
+  // Tests chiffrés du plan
+  var TESTS = [
+    { id: "wedges", name: "Échelle wedges", sector: "approche", re: /[ée]chelle/i, pick: true,
+      goal: "10 balles par distance, une balle compte si elle finit à moins de 6 m de la cible.",
+      parts: [60, 70, 80, 90, 100].map(function (d) { return { l: d + " m", max: 10 }; }) },
+    { id: "couloir", name: "Couloir de départ", sector: "driver", re: /couloir/i,
+      goal: "14 balles en alternant bois 3 et fer 5, deux cibles à 25 m d'écart. Objectif : 9 sur 14.",
+      parts: [{ l: "Bois 3", max: 7 }, { l: "Fer 5", max: 7 }] },
+    { id: "par3", name: "Par 3 longs", sector: "long", re: /par 3 longs?/i,
+      goal: "10 balles au fer 5/6 sur une cible à 160-175 m, une balle compte à moins de 12 m.",
+      parts: [{ l: "Balles à moins de 12 m", max: 10 }] },
+    { id: "updown", name: "Up & down 9 positions", sector: "situation", re: /up ?& ?down/i,
+      goal: "9 balles autour du green (rough, pente, bunker) : 1 approche + 1 putt.",
+      parts: [{ l: "Up & down réussis", max: 9 }] },
+    { id: "bunker", name: "Bunker profond", sector: "bunker", re: /bunker profond/i,
+      goal: "10 sorties dans le bunker à la lèvre la plus haute. Objectif : 7 sur 10 sur le green.",
+      parts: [{ l: "Sorties sur le green", max: 10 }] },
+    { id: "putting", name: "Putting", sector: "putting", re: /putting|\bputts?\b/i, main: 0,
+      goal: "10 putts de 8 à 12 m (objectif 8 sur 10 à moins d'un mètre), et la série de 1-2 m sans rater.",
+      parts: [{ l: "8-12 m à moins d'1 m", max: 10 }, { l: "1-2 m réussis d'affilée", max: 10 }] },
+    { id: "virtuel", name: "Barbaroux virtuel", sector: "situation", re: /virtuel/i, free: true,
+      goal: "18 trous au practice : coup réussi = par, coup raté = bogey. Note le total.",
+      parts: [{ l: "Total de coups" }] }
+  ];
+  function testById(id) { return TESTS.filter(function (t) { return t.id === id; })[0]; }
+  function testsOf(text) { return TESTS.filter(function (t) { return t.re.test(text); }); }
+  function resScore(r) {
+    var T = testById(r.t);
+    if (!T) return null;
+    if (T.free) return { v: r.v[0], max: null, txt: r.v[0] + " coups" };
+    var idx = T.main != null ? [T.main] : T.parts.map(function (_, i) { return i; });
+    var s = 0, m = 0;
+    idx.forEach(function (i) { if (r.v[i] != null) { s += r.v[i]; m += T.parts[i].max; } });
+    return { v: s, max: m, txt: s + "/" + m };
+  }
+  function resDetail(r) {
+    var T = testById(r.t);
+    if (!T || T.free || T.parts.length < 2) return "";
+    return T.parts.map(function (p, i) { return r.v[i] == null ? null : p.l + " : " + r.v[i]; }).filter(Boolean).join(" · ");
+  }
+  function resultsOf(tid) {
+    return plansState.results.filter(function (r) { return r.t === tid; }).sort(function (a, b) { return a.d < b.d ? -1 : 1; });
+  }
+  // Écart avec le résultat précédent comparable (même barème)
+  function resDiff(r, list) {
+    var sc = resScore(r), i = list.indexOf(r);
+    for (var j = i - 1; j >= 0; j--) {
+      var p = resScore(list[j]);
+      if (p.max === sc.max) return sc.v - p.v;
+    }
+    return null;
+  }
+  function diffPill(d, lower) {
+    if (d == null || d === 0) return d === 0 ? '<span class="pill">=</span>' : "";
+    var good = lower ? d < 0 : d > 0;
+    return '<span class="pill ' + (good ? "" : "red") + '">' + (d > 0 ? "+" : "") + d + "</span>";
+  }
+
+  // Feuille de saisie d'un résultat (depuis une séance, ou à part)
+  function resultSheet(tid, s, existing, after) {
+    ensureTrain();
+    var T = testById(tid);
+    var vals = existing ? existing.v.slice() : T.parts.map(function () { return T.free ? null : 0; });
+    var on_ = T.parts.map(function (_, i) { return existing ? existing.v[i] != null : true; });
+    // Échelle wedges : si la séance cite des distances (« centrée sur 80, 90 et 100 m »), on ne garde qu'elles
+    if (!existing && T.pick && s) {
+      var cited = T.parts.map(function (p) { return new RegExp("\\b" + parseInt(p.l, 10) + "\\b").test(s.text); });
+      if (cited.some(Boolean)) on_ = cited;
+    }
+    function body() {
+      var h = "<h3>" + esc(T.name) + "</h3><p>" + esc(T.goal) + "</p>";
+      if (T.pick) h += '<div class="field"><label>Distances travaillées</label><div class="chips" id="rsPick">' +
+        T.parts.map(function (p, i) { return '<button class="chip ' + (on_[i] ? "on" : "") + '" data-i="' + i + '">' + p.l + "</button>"; }).join("") + "</div></div>";
+      h += '<div class="card" style="box-shadow:none;background:var(--surface-2);padding:6px 14px">' + T.parts.map(function (p, i) {
+        if (!on_[i]) return "";
+        if (T.free) return '<div class="part-row"><span class="l">' + esc(p.l) + '</span><input class="input" id="rsFree" type="number" inputmode="numeric" style="width:110px;text-align:center" value="' + (vals[0] == null ? "" : vals[0]) + '" /></div>';
+        return '<div class="part-row"><span class="l">' + esc(p.l) + '<span class="mx">/' + p.max + '</span></span><span class="stepper"><button data-i="' + i + '" data-d="-1">−</button><span class="v">' +
+          (vals[i] || 0) + '</span><button data-i="' + i + '" data-d="1">+</button></span></div>';
+      }).join("") + "</div>";
+      if (!T.free) {
+        var tot = resScore({ t: tid, v: vals.map(function (v, i) { return on_[i] ? (v || 0) : null; }) });
+        h += '<p class="rs-total">Score : <b>' + tot.txt + "</b></p>";
+      }
+      h += '<div class="field"><label>Note (facultatif)</label><textarea class="input" id="rsNote" style="min-height:70px" placeholder="Sensations, club utilisé, vent…">' + esc(existing ? existing.note || "" : "") + "</textarea></div>" +
+        '<button class="btn" id="rsSave">' + ic("check") + "Enregistrer</button>" +
+        (existing ? '<button class="btn danger" id="rsDel">' + ic("trash") + "Supprimer ce résultat</button>" : '<button class="btn ghost" id="rsNo">Annuler</button>');
+      return h;
+    }
+    function draw() {
+      var note = $("#rsNote") ? $("#rsNote").value : null;
+      openSheet(body(), bind);
+      if (note != null) $("#rsNote").value = note;
+    }
+    function bind() {
+      $$("#rsPick .chip").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var i = +b.getAttribute("data-i");
+          on_[i] = !on_[i];
+          if (!on_.some(Boolean)) on_[i] = true;
+          draw();
+        });
+      });
+      $$("#sheetBody .stepper button").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var i = +b.getAttribute("data-i");
+          vals[i] = Math.max(0, Math.min(T.parts[i].max, (vals[i] || 0) + +b.getAttribute("data-d")));
+          draw();
+        });
+      });
+      on("rsNo", "click", closeSheet);
+      on("rsSave", "click", function () {
+        var v = T.parts.map(function (_, i) { return on_[i] ? (vals[i] || 0) : null; });
+        if (T.free) {
+          var n = parseInt($("#rsFree").value, 10);
+          if (!(n > 0)) { toast("Indique ton total de coups"); return; }
+          v = [n];
+        }
+        var note = $("#rsNote").value.trim();
+        if (existing) { existing.v = v; existing.note = note; }
+        else {
+          var r = { id: Date.now().toString(36), d: new Date().toISOString(), t: tid, v: v, note: note };
+          if (s) { r.pid = s.pid; r.sid = s.id; r.src = shorten(s.body, 80); }
+          plansState.results.push(r);
+          if (s && !s.done) setSession(s, true);
+        }
+        persist("plans");
+        closeSheet();
+        toast("Résultat enregistré : " + resScore(existing || plansState.results[plansState.results.length - 1]).txt);
+        (after || rerender)();
+      });
+      on("rsDel", "click", function () {
+        confirmSheet("Supprimer ce résultat ?", "Il disparaîtra de ton historique.", "Supprimer", function () {
+          plansState.results = plansState.results.filter(function (x) { return x !== existing; });
+          persist("plans");
+          toast("Résultat supprimé");
+          (after || rerender)();
+        }, true);
+      });
+    }
+    draw();
+  }
+  function pickTestSheet(list, s) {
+    if (list.length === 1) { resultSheet(list[0].id, s); return; }
+    openSheet("<h3>Noter un résultat</h3><p>Choisis le test.</p>" + list.map(function (t) {
+      return '<button class="list-btn" data-t="' + t.id + '" style="margin-bottom:8px"><span class="ic">' + ic("chart") + '</span><span><span class="t">' + esc(t.name) +
+        '</span><span class="s">' + esc(t.goal) + "</span></span></button>";
+    }).join(""), function () {
+      $$("#sheetBody [data-t]").forEach(function (b) { b.addEventListener("click", function () { resultSheet(b.getAttribute("data-t"), s); }); });
+    });
+  }
+
+  // Ligne d'une séance : case à cocher + texte qui ouvre les actions
+  function sesRow(s, i, wk) {
+    var meta = [];
+    if (s.day >= 0 && s.origin >= 0 && s.day !== s.origin) meta.push('<span class="pill gold">Prévue ' + DAY_NAMES[s.origin] + "</span>");
+    if (s.day < 0 && s.origin >= 0 && !s.past) meta.push('<span class="pill gold">Prévue ' + DAY_NAMES[s.origin] + "</span>");
+    if (s.done) {
+      var at = (plansState.checks[s.pid] || {})[s.id] || (plansState.checks[s.pid] || {})[s.key];
+      if (at && wk && !s.past) { var dd = new Date(at); if (dd.getHours() < 4) dd.setDate(dd.getDate() - 1); meta.push('<span class="pill">Faite ' + DAY_NAMES[dayIdx(dd)] + "</span>"); }
+    }
+    sesResults(s).forEach(function (r) { meta.push('<span class="pill">' + esc(testById(r.t).name) + " " + resScore(r).txt + "</span>"); });
+    var note = sesNote(s);
+    return '<div class="sess ' + (s.done ? "done" : "") + '"><input type="checkbox" class="check" data-si="' + i + '" ' + (s.done ? "checked" : "") + ' aria-label="Faite" />' +
+      '<button class="sess-b" data-si="' + i + '"><span class="tx">' + inline(s.body) + "</span>" +
+      (meta.length ? '<span class="meta">' + meta.join("") + "</span>" : "") +
+      (note ? '<span class="sess-note">' + ic("edit") + esc(shorten(note.x, 90)) + "</span>" : "") + "</button></div>";
+  }
+  // Actions sur une séance
+  function sessionSheet(s, wk) {
+    var where = s.past ? (s.task && s.task.week ? s.task.week.label : "") : s.day >= 0 ? "Prévue " + DAY_NAMES[s.day] + (s.day !== s.origin && s.origin >= 0 ? " (à l'origine " + DAY_NAMES[s.origin] + ")" : "") : "Sans jour fixé cette semaine";
+    var note = sesNote(s);
+    var res = sesResults(s);
+    var h = "<h3>" + inline(s.body) + "</h3><p>" + esc(where) + "</p>";
+    if (!s.past && wk && s.day !== wk.today) h += '<button class="btn" id="ssToday">' + ic("target") + "Je la fais aujourd'hui</button>";
+    if (!s.past && s.origin >= 0 && s.day !== s.origin) h += '<button class="btn ghost" id="ssBack">' + ic("back") + "Remettre au " + DAY_NAMES[s.origin] + "</button>";
+    h += '<button class="btn ' + (s.done ? "ghost" : "line") + '" id="ssDone">' + ic("check") + (s.done ? "Marquer comme pas faite" : "C'est fait") + "</button>";
+    h += '<button class="btn line" id="ssRes">' + ic("chart") + (s.tests.length === 1 ? "Noter un résultat : " + esc(s.tests[0].name) : "Noter un résultat") + "</button>";
+    if (res.length) h += '<div style="margin:12px 2px 0">' + res.map(function (r) {
+      return '<button class="res-line" data-r="' + r.id + '"><b>' + esc(testById(r.t).name) + " " + resScore(r).txt + "</b>" + (resDetail(r) ? "<small>" + esc(resDetail(r)) + "</small>" : "") + "</button>";
+    }).join("") + "</div>";
+    h += '<div class="field" style="margin-top:16px"><label>Ma note sur cette séance</label><textarea class="input" id="ssNote" style="min-height:80px" placeholder="Résultats, sensations, ce qu\'il faut retravailler…">' +
+      esc(note ? note.x : "") + '</textarea></div><button class="btn ghost" id="ssNoteOk">' + ic("edit") + "Enregistrer la note</button>";
+    if (s.task) h += '<button class="btn line" id="ssPlan">' + ic("doc") + "Voir dans le plan</button>";
+    openSheet(h, function () {
+      on("ssToday", "click", function () { doToday(s, wk); closeSheet(); rerender(); });
+      on("ssBack", "click", function () { moveSes(s, s.origin); persist("plans"); closeSheet(); toast("Remise au " + DAY_NAMES[s.origin]); rerender(); });
+      on("ssDone", "click", function () { setSession(s, !s.done); closeSheet(); if (!s.done) toast("Bravo, c'est noté"); rerender(); });
+      on("ssRes", "click", function () { pickTestSheet(s.tests.length ? s.tests : TESTS, s); });
+      $$("#sheetBody [data-r]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var r = plansState.results.filter(function (x) { return x.id === b.getAttribute("data-r"); })[0];
+          if (r) resultSheet(r.t, s, r);
+        });
+      });
+      on("ssNoteOk", "click", function () {
+        var x = $("#ssNote").value.trim();
+        var n = plansState.notes[s.pid] = plansState.notes[s.pid] || {};
+        if (x) n[s.id] = { x: x, d: new Date().toISOString() }; else delete n[s.id];
+        persist("plans"); closeSheet(); toast(x ? "Note enregistrée" : "Note effacée"); rerender();
+      });
+      on("ssPlan", "click", function () { closeSheet(); go("plan", { id: s.pid }); });
+    });
+  }
+  function bindSessions(list, wk) {
+    $$("input.check[data-si]").forEach(function (cb) {
+      cb.addEventListener("change", function () {
+        var s = list[+cb.getAttribute("data-si")];
+        setSession(s, cb.checked);
+        if (cb.checked) toast("Bravo, c'est noté");
+        setTimeout(rerender, 250);
+      });
+    });
+    $$("button.sess-b[data-si]").forEach(function (b) {
+      b.addEventListener("click", function () { sessionSheet(list[+b.getAttribute("data-si")], wk); });
+    });
+  }
+  // Réaffiche la vue sans remonter en haut de page, et garde les volets ouverts
+  var openDetails = {};
+  function rerender() {
+    $$("details[data-k]").forEach(function (d) { openDetails[d.getAttribute("data-k")] = d.open; });
+    var y = window.scrollY;
+    closeSheet();
+    var fn = VIEWS[current.name];
+    if (fn) fn(current.params || {});
+    window.scrollTo(0, y);
+  }
+  function detailsOpen(k, dflt) { return (k in openDetails ? openDetails[k] : dflt) ? " open" : ""; }
+  // Résumé des résultats : dernier score de chaque test et écart avec le premier
+  function resultsCard(tests) {
+    ensureTrain();
+    var rows = tests.map(function (T) {
+      var list = resultsOf(T.id);
+      if (!list.length) return "";
+      var last = list[list.length - 1], first = list[0], sl = resScore(last), sf = resScore(first);
+      var d = list.length > 1 && sl.max === sf.max ? sl.v - sf.v : null;
+      return '<button class="list-btn" data-go="test" data-p=\'{"id":"' + T.id + '"}\' style="margin-bottom:8px"><span class="ic">' + ic("chart") + '</span><span><span class="t">' + esc(T.name) +
+        " · " + sl.txt + '</span><span class="s">' + fmtDate(last.d, { day: "numeric", month: "short" }) + " · " + list.length + " résultat" + (list.length > 1 ? "s" : "") +
+        (d != null ? " · " + (d > 0 ? "+" : "") + d + " depuis le premier" : "") + '</span></span><span class="go">' + ic("next") + "</span></button>";
+    }).join("");
+    return '<div class="card"><h2>Mes résultats</h2>' + (rows || '<p class="muted small" style="margin:0 0 12px;line-height:1.45">Aucun résultat pour l\'instant. Pendant une séance, touche-la puis « Noter un résultat ».</p>') +
+      '<button class="btn ghost" id="rcAdd">' + ic("plus") + "Noter un résultat</button></div>";
+  }
+  function bindResultsCard(tests) { on("rcAdd", "click", function () { pickTestSheet(tests, null); }); }
+
+  // Historique d'un test
+  VIEWS.test = function (prm) {
+    ensureTrain();
+    var T = testById(prm.id) || TESTS[0];
+    var list = resultsOf(T.id);
+    var html = topbar(T.name) + '<p class="lead">' + esc(T.goal) + "</p>";
+    if (list.length) {
+      var best = list.slice().sort(function (a, b) { var x = resScore(a), y = resScore(b); return T.free ? x.v - y.v : (y.v / y.max) - (x.v / x.max); })[0];
+      html += '<div class="card"><div class="kpis3"><div><small>Dernier</small><b>' + resScore(list[list.length - 1]).txt + "</b></div><div><small>Meilleur</small><b>" + resScore(best).txt +
+        "</b></div><div><small>Premier</small><b>" + resScore(list[0]).txt + "</b></div></div></div>";
+      html += '<div class="card"><h2>Historique</h2>' + list.slice().reverse().map(function (r) {
+        var sc = resScore(r);
+        return '<button class="res-item" data-r="' + r.id + '"><span class="top"><b>' + sc.txt + "</b>" + diffPill(resDiff(r, list), T.free) +
+          '<span class="d">' + fmtDate(r.d, { weekday: "short", day: "numeric", month: "short" }) + "</span></span>" +
+          (sc.max ? '<span class="bar"><i style="width:' + Math.round(100 * sc.v / sc.max) + '%"></i></span>' : "") +
+          (resDetail(r) ? "<small>" + esc(resDetail(r)) + "</small>" : "") + (r.note ? '<small class="nt">' + esc(r.note) + "</small>" : "") + "</button>";
+      }).join("") + "</div>";
+    } else html += '<div class="card"><div class="empty">Aucun résultat pour ce test.</div></div>';
+    html += '<button class="btn" id="tsAdd">' + ic("plus") + "Noter un résultat</button>";
+    page(html);
+    on("tsAdd", "click", function () { resultSheet(T.id, null); });
+    $$("[data-r]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var r = list.filter(function (x) { return x.id === b.getAttribute("data-r"); })[0];
+        if (r) resultSheet(T.id, null, r);
+      });
+    });
+  };
+
   function inline(md) {
     return esc(md)
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
@@ -841,26 +1239,100 @@
   }
 
   VIEWS.train = function () {
+    var wk = trainWeek();
+    var all = [];
+    function row(s) { all.push(s); return sesRow(s, all.length - 1, wk); }
+    var t0 = trainToday();
+    var html = topbar("Entraînement");
+
+    // Aujourd'hui
+    var todays = wk.ses.filter(function (s) { return s.day === wk.today; });
+    html += '<div class="card today-card"><div class="k">Aujourd\'hui · ' + esc(fmtDate(t0, { weekday: "long", day: "numeric", month: "long" })) + "</div>";
+    if (todays.length) {
+      html += todays.map(function (s) {
+        var i = all.push(s) - 1;
+        return '<div class="today-one ' + (s.done ? "done" : "") + '"><div class="big">' + inline(s.body) + "</div>" +
+          (s.origin >= 0 && s.origin !== s.day ? '<span class="pill gold">Prévue ' + DAY_NAMES[s.origin] + "</span>" : "") +
+          sesResults(s).map(function (r) { return '<span class="pill">' + esc(testById(r.t).name) + " " + resScore(r).txt + "</span>"; }).join("") +
+          (sesNote(s) ? '<span class="sess-note">' + ic("edit") + esc(shorten(sesNote(s).x, 90)) + "</span>" : "") +
+          '<div class="acts"><button class="btn ' + (s.done ? "ghost" : "") + '" data-tdone="' + i + '">' + ic("check") + (s.done ? "Faite" : "C'est fait") + "</button>" +
+          '<button class="btn ghost" data-tres="' + i + '">' + ic("chart") + "Résultat</button>" +
+          '<button class="btn ghost" data-tmore="' + i + '">' + ic("edit") + "Note</button></div></div>";
+      }).join("");
+    } else {
+      html += '<div class="big">' + (wk.rest[wk.today] ? "Repos prévu aujourd'hui." : "Rien de prévu aujourd'hui.") + "</div>" +
+        '<p class="muted small" style="margin:4px 0 0;line-height:1.45">Tu t\'entraînes quand même ? Touche une séance de la semaine, puis « Je la fais aujourd\'hui ».</p>';
+    }
+    html += "</div>";
+
+    // Ma semaine
+    if (wk.ses.length) {
+      var title = wk.week ? wk.week.label : "Semaine type";
+      var nDone = wk.ses.filter(function (s) { return s.done; }).length;
+      html += '<div class="card"><div class="week-h"><h2>Ma semaine</h2><span class="pill">' + nDone + "/" + wk.ses.length + " faites</span></div>" +
+        '<div class="week-t">' + esc(title) + (wk.plan ? " · " + esc(wk.plan.title) : "") + "</div>";
+      for (var d = 0; d < 7; d++) {
+        var list = wk.ses.filter(function (s) { return s.day === d; });
+        var date = addDays(wk.mon, d);
+        html += '<div class="day ' + (d === wk.today ? "today" : "") + (d < wk.today ? " gone" : "") + '"><div class="dlb">' + DAY_SHORT[d] + "<small>" + date.getDate() + "</small></div><div class=\"dbody\">" +
+          (list.length ? list.map(row).join("") : '<div class="rest">' + (wk.rest[d] ? "Repos" : "—") + "</div>") + "</div></div>";
+      }
+      var loose = wk.ses.filter(function (s) { return s.day < 0; });
+      if (loose.length) html += '<div class="loose"><div class="loose-h">Sans jour fixé · à faire cette semaine</div>' + loose.map(row).join("") + "</div>";
+      html += "</div>";
+    }
+
+    // Semaines passées : classées par semaine, à cocher quand c'est fait
+    var past = pastWeeks(wk.mon);
+    if (past.length) {
+      var left = 0;
+      past.forEach(function (g) { g.ses.forEach(function (s) { if (!s.done) left++; }); });
+      html += '<details class="card" data-k="past"' + detailsOpen("past", false) + "><summary>Semaines passées<span class=\"pill " + (left ? "gold" : "") + '">' +
+        (left ? left + " pas cochée" + (left > 1 ? "s" : "") : "tout est fait") + "</span></summary>" +
+        past.map(function (g) {
+          return '<div class="wk-lb">' + esc(g.week.label) + "</div>" + g.ses.map(row).join("");
+        }).join("") + "</details>";
+    }
+    var nx = nextWeek(wk.mon);
+    if (nx && nx.tasks.length) {
+      html += '<details class="card" data-k="next"' + detailsOpen("next", false) + "><summary>Semaine prochaine<span class=\"pill\">" + esc(shorten(nx.week.label, 28)) + "</span></summary>" +
+        nx.tasks.map(function (t) { return '<div class="ref">' + inline(t.text) + "</div>"; }).join("") + "</details>";
+    }
+
+    html += resultsCard(TESTS);
+
     var grid = SECTORS.map(function (s) {
-      var n = nextTasks(s.id).length;
+      var n = nextTasks(s.id).filter(function (x) { return x.st !== "passe"; }).length;
       return '<button class="sector" data-go="sector" data-p=\'{"id":"' + s.id + '"}\'><span class="ic" style="background:' + s.color + '22;color:' + s.color + '">' +
-        ic(s.icon) + '</span><span><span class="lb">' + s.label + '</span><span class="ds">' + (n ? n + " exercice" + (n > 1 ? "s" : "") + " à faire" : s.desc) + "</span></span></button>";
+        ic(s.icon) + '</span><span><span class="lb">' + s.label + '</span><span class="ds">' + (n ? n + " exercice" + (n > 1 ? "s" : "") + " à venir" : s.desc) + "</span></span></button>";
     }).join("");
     var plans = allPlans().map(function (p) {
       var pp = parsePlan(p);
-      var done = pp.tasks.filter(function (t) { return t.doneInFile || isDone(p.id, t.key); }).length;
+      var done = pp.tasks.filter(function (t) { return isTaskDone(p.id, t); }).length;
       return '<button class="list-btn" data-go="plan" data-p=\'{"id":"' + esc(p.id) + '"}\'><span class="ic">' + ic("doc") + '</span><span><span class="t">' + esc(p.title) +
-        '</span><span class="s">' + (pp.tasks.length ? done + "/" + pp.tasks.length + " séances faites" : "Document") + '</span></span><span class="go">' + ic("next") + "</span></button>";
+        '</span><span class="s">' + (pp.tasks.length ? done + "/" + pp.tasks.length + " exercices faits" : "Document de référence") + '</span></span><span class="go">' + ic("next") + "</span></button>";
     }).join("");
-    page(topbar("Entraînement") + '<p class="lead">Choisis un secteur : l\'appli t\'affiche ton prochain exercice prévu dans ton plan.</p>' +
-      '<div class="sector-grid">' + grid + '<button class="random" id="tRand"><span class="ic">' + ic("shuffle") +
+    html += '<h2 class="sec-h">Par secteur</h2><div class="sector-grid">' + grid + '<button class="random" id="tRand"><span class="ic">' + ic("shuffle") +
       "</span><span>Secteur au hasard<small>Laisse l'appli choisir ta séance du jour</small></span></button></div>" +
-      '<h2 style="font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:24px 4px 12px">Mes plans</h2>' +
+      '<h2 class="sec-h">Mes plans</h2>' +
       (plans || "<div class=\"card\"><div class=\"empty\">Aucun plan pour l'instant. Importe ton plan d'entraînement : il restera uniquement dans ce téléphone.</div></div>") +
       '<button class="btn" id="tFetch" style="margin-bottom:10px">' + ic("upload") + "Récupérer mes plans</button>" +
       '<div class="row" style="margin-top:4px"><button class="btn ghost" id="tImport">' + ic("upload") + 'Importer</button><button class="btn ghost" id="tAdd">' + ic("plus") + "Ajouter un exercice</button></div>" +
       '<input type="file" id="tFile" accept=".md,.txt,text/markdown,text/plain" hidden />' +
-      '<p class="muted small" style="margin:12px 4px 0;line-height:1.45">Import : un fichier texte ou Markdown (.md), avec des titres « ## » et des exercices sous la forme « - [ ] texte ». Les semaines s\'écrivent « **S1 · 23 nov — Thème** ».</p>');
+      '<p class="muted small" style="margin:12px 4px 0;line-height:1.45">Import : un fichier texte ou Markdown (.md), avec des titres « ## » et des exercices sous la forme « - [ ] texte ». Les semaines s\'écrivent « **S1 · 23 nov — Thème** », et une tâche qui commence par « Lundi et jeudi : » se range sur ces jours.</p>';
+    page(html);
+
+    bindSessions(all, wk);
+    $$("[data-tdone]").forEach(function (b) {
+      b.addEventListener("click", function () { var s = all[+b.getAttribute("data-tdone")]; setSession(s, !s.done); if (!s.done) toast("Bravo, c'est noté"); rerender(); });
+    });
+    $$("[data-tres]").forEach(function (b) {
+      b.addEventListener("click", function () { var s = all[+b.getAttribute("data-tres")]; pickTestSheet(s.tests.length ? s.tests : TESTS, s); });
+    });
+    $$("[data-tmore]").forEach(function (b) {
+      b.addEventListener("click", function () { sessionSheet(all[+b.getAttribute("data-tmore")], wk); });
+    });
+    bindResultsCard(TESTS);
     on("tRand", "click", function () {
       var withTasks = SECTORS.filter(function (s) { return nextTasks(s.id).length; });
       var pool = withTasks.length ? withTasks : SECTORS;
@@ -991,33 +1463,48 @@
 
   VIEWS.sector = function (prm) {
     var s = sectorById(prm.id) || SECTORS[0];
-    var list = nextTasks(s.id);
-    var first = list[0];
+    var wk = trainWeek();
+    var all = [];
+    function row(x) { all.push(x); return sesRow(x, all.length - 1, wk); }
+    function has(x) { return x.sectors.indexOf(s.id) >= 0; }
     var html = topbar(s.label);
-    if (first) {
-      var wk = first.task.week ? first.task.week.label : first.task.section;
-      var badge = first.st === "passe" ? '<span class="pill red">En retard</span>' : first.st === "en-cours" ? '<span class="pill gold">Cette semaine</span>' : first.st === "futur" ? '<span class="pill">À venir</span>' : "";
-      html += '<div class="next-card"><div class="k">Prochain entraînement ' + esc(s.label.toLowerCase()) + "</div>" +
-        '<div class="tx">' + inline(first.task.text) + '</div><div class="wk">' + esc(wk || "") + " · " + esc(first.plan.title) + "</div>" +
-        (badge ? '<div style="margin-top:10px">' + badge.replace('class="pill', 'style="background:rgba(255,255,255,.18);color:#fff" class="pill') + "</div>" : "") +
-        '<button class="btn" id="sDone">' + ic("check") + "C'est fait</button></div>";
-    } else {
-      html += '<div class="card"><div class="empty">Aucun exercice « ' + esc(s.label) + " » en attente dans tes plans.<br>Ajoute-en un, ou pioche dans les exercices de référence ci-dessous.</div></div>";
-    }
-    if (list.length > 1) {
-      html += '<div class="card"><h2>Ensuite</h2>' + list.slice(1, 6).map(function (x) {
-        return '<label class="task"><input type="checkbox" class="check" data-plan="' + esc(x.plan.id) + '" data-key="' + x.task.key + '" /><span><span class="tx">' +
-          inline(x.task.text) + '</span><span class="wk" style="display:block">' + esc(x.task.week ? x.task.week.label : x.task.section) + "</span></span></label>";
+
+    var mine = wk.ses.filter(has).sort(function (a, b) { return (a.day < 0 ? 9 : a.day) - (b.day < 0 ? 9 : b.day); });
+    html += '<div class="card"><h2>Cette semaine</h2>';
+    if (mine.length) {
+      html += mine.map(function (x) {
+        var when = x.day === wk.today ? "Aujourd'hui" : x.day >= 0 ? cap(DAY_NAMES[x.day]) : "Sans jour fixé";
+        return '<div class="sec-when">' + when + "</div>" + row(x);
+      }).join("");
+    } else html += '<p class="muted small" style="margin:0;line-height:1.45">Rien de prévu en ' + esc(s.label.toLowerCase()) + " cette semaine.</p>";
+    html += "</div>";
+
+    // Exercices ajoutés à la main (sans semaine) et semaines passées pas encore cochées
+    var extra = [];
+    allPlans().forEach(function (p) {
+      parsePlan(p).tasks.forEach(function (t) {
+        if (t.sectors.indexOf(s.id) < 0 || t.doneInFile) return;
+        var st = weekStatus(t.week);
+        if (st === "en-cours" || st === "futur") return;
+        var x = mkSes(p.id, t, t.key, t.text, -1, { past: true });
+        if (!x.done) extra.push(x);
+      });
+    });
+    if (extra.length) {
+      html += '<div class="card"><h2>Pas encore cochés</h2>' + extra.slice(0, 12).map(function (x) {
+        return '<div class="sec-when">' + esc(x.task.week ? x.task.week.label : x.task.section || "Mes exercices") + "</div>" + row(x);
       }).join("") + "</div>";
     }
-    // Jour prévu dans la semaine type
-    var rows = [];
-    allPlans().forEach(function (p) { parsePlan(p).rows.forEach(function (r) { if (r.sectors.indexOf(s.id) >= 0) rows.push(r); }); });
-    if (rows.length) {
-      html += '<div class="card"><h2>Dans ta semaine type</h2>' + rows.map(function (r) {
-        return '<div class="ref"><strong>' + esc(r.day) + "</strong> · " + inline(r.text) + "</div>";
+    var soon = nextTasks(s.id).filter(function (x) { return x.st === "futur"; }).slice(0, 4);
+    if (soon.length) {
+      html += '<div class="card"><h2>À venir</h2>' + soon.map(function (x) {
+        return '<div class="ref">' + inline(x.task.text) + '<span class="muted small" style="display:block;font-weight:700">' + esc(x.task.week.label) + "</span></div>";
       }).join("") + "</div>";
     }
+
+    var tests = TESTS.filter(function (T) { return T.sector === s.id; });
+    if (tests.length) html += resultsCard(tests);
+
     var refs = [];
     allPlans().forEach(function (p) { parsePlan(p).refs.forEach(function (r) { if (r.sectors.indexOf(s.id) >= 0) refs.push(r); }); });
     if (refs.length) {
@@ -1025,10 +1512,8 @@
     }
     html += '<button class="btn ghost" id="sAdd">' + ic("plus") + "Ajouter un exercice " + esc(s.label.toLowerCase()) + "</button>";
     page(html);
-    on("sDone", "click", function () { setDone(first.plan.id, first.task.key, true); toast("Bravo, c'est noté"); show(current); });
-    $$("input.check[data-key]").forEach(function (cb) {
-      cb.addEventListener("change", function () { setDone(cb.getAttribute("data-plan"), cb.getAttribute("data-key"), cb.checked); setTimeout(function () { show(current); }, 300); });
-    });
+    bindSessions(all, wk);
+    if (tests.length) bindResultsCard(tests);
     on("sAdd", "click", function () { addExerciseSheet(s.id); });
   };
 
@@ -1059,7 +1544,7 @@
       if (mt) {
         closeList(); closeTable();
         var task = pp.tasks[taskIdx++];
-        var done = mt[1] !== " " || isDone(p.id, task.key);
+        var done = mt[1] !== " " || isTaskDone(p.id, task);
         out.push('<label class="task ' + (done ? "done" : "") + '"><input type="checkbox" class="check" data-key="' + task.key + '" ' + (done ? "checked" : "") +
           (mt[1] !== " " ? " disabled" : "") + ' /><span class="tx">' + inline(mt[2]) + "</span></label>");
         return;
@@ -1085,7 +1570,10 @@
     page(topbar("Plan", '<button class="icon-btn" id="pMenu" aria-label="Options">' + ic("list") + "</button>") +
       '<div class="card doc">' + out.join("\n") + "</div>");
     $$(".doc input.check").forEach(function (cb) {
-      cb.addEventListener("change", function () { setDone(p.id, cb.getAttribute("data-key"), cb.checked); cb.closest(".task").classList.toggle("done", cb.checked); });
+      cb.addEventListener("change", function () {
+        var k = cb.getAttribute("data-key"), t = pp.tasks.filter(function (x) { return x.key === k; })[0];
+        setSession({ pid: p.id, id: k, key: k, task: t }, cb.checked); cb.closest(".task").classList.toggle("done", cb.checked);
+      });
     });
     var nw = $("#nowWeek");
     if (nw) setTimeout(function () { nw.scrollIntoView({ block: "center" }); }, 150);
