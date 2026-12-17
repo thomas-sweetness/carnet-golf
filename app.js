@@ -82,6 +82,7 @@
     dusk: '<path d="M3 18h18"/><path d="M5 21h14"/><path d="M16 9.5A4.5 4.5 0 1 1 11.5 5a3.5 3.5 0 0 0 4.5 4.5z"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
     close: '<path d="M6 6l12 12"/><path d="M18 6L6 18"/>',
+    play: '<path d="M8 5.5v13l10.5-6.5z"/>',
     alert: '<path d="M12 3.5 2.5 20h19L12 3.5z"/><path d="M12 10v4.5"/><path d="M12 17.3v.2"/>',
     sat: '<path d="M5 12a7 7 0 0 1 7-7"/><path d="M8.5 12A3.5 3.5 0 0 1 12 8.5"/><circle cx="12" cy="12" r="1.3"/><path d="M12 12l7 7"/><path d="M15 19h4v-4"/>'
   };
@@ -451,7 +452,7 @@
       '<button class="tile wide play" data-go="newround"><span class="ic">' + ic("flag") + '</span><span><span class="lb">Jouer une partie</span>' +
       '<span class="ds">Entraînement ou compétition, 9 ou 18 trous</span></span><span class="go">' + ic("next") + "</span></button>" +
       '<button class="tile" data-go="train"><span class="ic">' + ic("target") + '</span><span><span class="lb">Entraînement</span><span class="ds">' +
-      esc(tt ? "Aujourd'hui · " + shorten(tt.body, 38) : nt ? nt.sectorLabel + " · " + shorten(nt.task.text, 38) : "Secteurs et plans") + "</span>" +
+      esc(plansState.live ? "Séance en cours" : tt ? "Aujourd'hui · " + shorten(String(tt.body).replace(/\*\*/g, ""), 38) : nt ? nt.sectorLabel + " · " + shorten(nt.task.text, 38) : "Secteurs et plans") + "</span>" +
       (hpr && hpr.total ? '<span class="tile-prog"><span class="ds">' + hpr.pct + " % du plan</span>" + progBar(hpr.pct) + "</span>" : "") + "</span></button>" +
       '<button class="tile" data-go="clubs"><span class="ic gold">' + ic("club") + '</span><span><span class="lb">Mes clubs</span><span class="ds">Distances de chaque club</span></span></button>' +
       '<button class="tile" data-go="carnet"><span class="ic gold">' + ic("book") + '</span><span><span class="lb">Carnet de parcours</span><span class="ds">' +
@@ -1429,7 +1430,7 @@
     });
     return md;
   }
-  function fmtLen(m) { return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) : ""); }
+  function fmtLen(m) { return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + ("0" + m % 60).slice(-2) : ""); }
 
   VIEWS.create = function () {
     if (!gen) genReset();
@@ -1511,6 +1512,158 @@
     });
   };
 
+  // =====================================================================
+  // Mode séance : aperçu d'un jour, un exercice à la fois, récap
+  // =====================================================================
+  var liveTimer = null, liveLock = null;
+  function findSes(wk, r) { return wk.ses.filter(function (s) { return s.pid === r.pid && s.id === r.id; })[0]; }
+  function sesMin(s) { var m = String(s.body).match(/\((\d+) min/); return m ? +m[1] : 0; }
+  function fmtClock(ms) {
+    var t = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+    return (h ? h + ":" + ("0" + m).slice(-2) : m) + ":" + ("0" + s).slice(-2);
+  }
+  function fmtMin(ms) { var m = Math.max(1, Math.round(ms / 60000)); return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + ("0" + m % 60).slice(-2); }
+  function dayLabel(wk, d) { return d === wk.today ? "aujourd'hui" : DAY_NAMES[d] + " " + addDays(wk.mon, d).getDate(); }
+  // Aperçu de la séance d'un jour
+  function previewSheet(d, wk) {
+    var list = wk.ses.filter(function (s) { return s.day === d; });
+    if (!list.length) return;
+    var tot = list.reduce(function (a, s) { return a + sesMin(s); }, 0);
+    var left = list.filter(function (s) { return !s.done; }).length;
+    openSheet("<h3>Séance " + (d === wk.today ? "du jour" : "de " + esc(dayLabel(wk, d))) + "</h3><p>" + list.length + " exercice" + (list.length > 1 ? "s" : "") +
+      (tot ? " · environ " + fmtLen(tot) : "") + (left < list.length ? " · " + (list.length - left) + " déjà fait" + (list.length - left > 1 ? "s" : "") : "") + "</p>" +
+      list.map(function (s, i) {
+        var sp = sesSplit(s.body);
+        return '<div class="pv ' + (s.done ? "done" : "") + '"><span class="pv-n">' + (s.done ? ic("check") : i + 1) + '</span><div><div class="pv-t">' + sp.t + "</div>" +
+          (sp.d ? '<div class="pv-d">' + sp.d + "</div>" : "") + "</div></div>";
+      }).join("") +
+      (d !== wk.today ? '<p class="muted small" style="margin:12px 0 0;line-height:1.45">Elle passe sur aujourd\'hui. Ce qui était prévu aujourd\'hui va dans « Sans jour fixé ».</p>' : "") +
+      '<button class="btn" id="pvGo" style="margin-top:14px">' + ic("play") + (left ? "Commencer la séance" : "Refaire la séance") + "</button>" +
+      '<button class="btn ghost" id="pvNo">Fermer</button>', function () {
+      on("pvNo", "click", closeSheet);
+      on("pvGo", "click", function () { closeSheet(); startLive(list, wk, d); });
+    });
+  }
+  function startLive(list, wk, d) {
+    if (d !== wk.today) {
+      wk.ses.filter(function (x) { return x.day === wk.today && !x.done && list.indexOf(x) < 0; }).forEach(function (x) { moveSes(x, -1); });
+      list.forEach(function (x) { moveSes(x, wk.today); });
+    }
+    var todo = list.filter(function (s) { return !s.done; });
+    if (!todo.length) todo = list;
+    plansState.live = { refs: todo.map(function (s) { return { pid: s.pid, id: s.id }; }), i: 0, t0: Date.now(), skipped: [] };
+    persist("plans");
+    go("live");
+  }
+  function liveStop() {
+    clearInterval(liveTimer); liveTimer = null;
+    if (liveLock) { try { liveLock.release(); } catch (e) {} liveLock = null; }
+  }
+  VIEWS.live = function () {
+    ensureTrain();
+    var L = plansState.live;
+    if (!L) { go("train", {}, true); return; }
+    liveStop();
+    var wk = trainWeek();
+    var items = L.refs.map(function (r) { return findSes(wk, r); });
+    if (L.i >= items.length) { go("liveEnd", {}, true); return; }
+    var s = items[L.i];
+    if (!s) { L.i++; persist("plans"); VIEWS.live(); return; }
+    var sp = sesSplit(s.body), last = L.i === items.length - 1;
+    var sec = s.sectors.length ? sectorById(s.sectors[0]) : null;
+    var test = s.tests[0];
+    var html = '<div class="topbar"><button class="icon-btn" id="lvStop" aria-label="Terminer la séance">' + ic("close") + "</button><h1>Séance</h1>" +
+      '<span class="lv-clock" id="lvClock">' + fmtClock(Date.now() - L.t0) + "</span></div>" +
+      '<div class="lv-prog"><span>Exercice ' + (L.i + 1) + " sur " + items.length + "</span>" + progBar(Math.round(100 * L.i / items.length)) + "</div>" +
+      '<div class="card lv-card">' +
+      (sec ? '<span class="pill" style="background:' + sec.color + "22;color:" + sec.color + '">' + sec.label + "</span>" : "") +
+      (s.done ? '<span class="pill">Déjà fait</span>' : "") +
+      '<div class="lv-t">' + sp.t + "</div>" + (sp.d ? '<div class="lv-d">' + sp.d + "</div>" : "") +
+      (test ? '<div class="lv-goal"><b>' + esc(test.name) + "</b> · " + esc(test.goal) + "</div>" : "") +
+      sesResults(s).map(function (r) { return '<span class="pill">' + esc(testById(r.t).name) + " " + resScore(r).txt + "</span>"; }).join("") +
+      (sesNote(s) ? '<span class="sess-note">' + ic("edit") + esc(sesNote(s).x) + "</span>" : "") + "</div>" +
+      '<button class="btn lv-main" id="lvDone">' + ic("check") + (last ? "Fait, terminer la séance" : "Fait, exercice suivant") + "</button>" +
+      '<div class="row" style="margin-top:10px"><button class="btn ghost" id="lvRes">' + ic("chart") + 'Résultat</button><button class="btn ghost" id="lvNote">' + ic("edit") + "Note</button></div>" +
+      '<div class="row" style="margin-top:10px"><button class="btn line" id="lvPrev" ' + (L.i ? "" : "disabled") + ">" + ic("back") + 'Précédent</button><button class="btn line" id="lvSkip">Passer' + ic("next") + "</button></div>" +
+      (items.length > 1 ? '<div class="card" style="margin-top:14px"><h2>Toute la séance</h2>' + items.map(function (x, k) {
+        if (!x) return "";
+        return '<div class="lv-row ' + (k === L.i ? "now" : "") + (x.done ? " done" : "") + '"><span class="pv-n">' + (x.done ? ic("check") : k + 1) + "</span><span>" + sesSplit(x.body).t + "</span></div>";
+      }).join("") + "</div>" : "");
+    page(html);
+    function next(skip) {
+      if (skip) { if (L.skipped.indexOf(s.id) < 0) L.skipped.push(s.id); }
+      else { if (!s.done) setSession(s, true); L.skipped = L.skipped.filter(function (x) { return x !== s.id; }); }
+      L.i++;
+      persist("plans");
+      VIEWS.live(); window.scrollTo(0, 0);
+    }
+    on("lvDone", "click", function () { next(false); });
+    on("lvSkip", "click", function () { next(true); });
+    on("lvPrev", "click", function () { L.i = Math.max(0, L.i - 1); persist("plans"); VIEWS.live(); window.scrollTo(0, 0); });
+    on("lvRes", "click", function () { pickTestSheet(s.tests.length ? s.tests : TESTS, s); });
+    on("lvNote", "click", function () { sessionSheet(s, wk); });
+    on("lvStop", "click", function () {
+      confirmSheet("Terminer la séance ?", "Les exercices pas faits restent à faire dans ta semaine.", "Terminer", function () { L.i = items.length; persist("plans"); go("liveEnd", {}, true); });
+    });
+    liveTimer = setInterval(function () {
+      var c = document.getElementById("lvClock");
+      if (!c) { clearInterval(liveTimer); return; }
+      c.textContent = fmtClock(Date.now() - L.t0);
+    }, 1000);
+    if ("wakeLock" in navigator && !liveLock) navigator.wakeLock.request("screen").then(function (w) { liveLock = w; w.addEventListener("release", function () { liveLock = null; }); }).catch(function () {});
+    leaveHook = liveStop;
+  };
+  VIEWS.liveEnd = function () {
+    ensureTrain();
+    var L = plansState.live;
+    if (!L) { go("train", {}, true); return; }
+    if (!L.t1) { L.t1 = Date.now(); persist("plans"); }
+    var wk = trainWeek();
+    var items = L.refs.map(function (r) { return findSes(wk, r); }).filter(Boolean);
+    var done = items.filter(function (s) { return s.done; });
+    var res = plansState.results.filter(function (r) { return new Date(r.d).getTime() >= L.t0 && L.refs.some(function (x) { return x.pid === r.pid && x.id === r.sid; }); });
+    var html = topbar("Séance terminée") +
+      '<div class="card"><div class="kpis3"><div><small>Durée</small><b>' + fmtMin(L.t1 - L.t0) + "</b></div><div><small>Faits</small><b>" + done.length + "/" + items.length +
+      "</b></div><div><small>Résultats</small><b>" + res.length + "</b></div></div></div>" +
+      '<div class="card"><h2>Exercices</h2>' + items.map(function (s, k) {
+        return '<div class="lv-row ' + (s.done ? "done" : "") + '"><span class="pv-n">' + (s.done ? ic("check") : "–") + "</span><span>" + sesSplit(s.body).t +
+          (s.done ? "" : '<small class="muted" style="display:block">Pas fait, reste à faire</small>') + "</span></div>";
+      }).join("") +
+      (res.length ? '<div style="margin-top:10px">' + res.map(function (r) { return '<span class="pill">' + esc(testById(r.t).name) + " " + resScore(r).txt + "</span>"; }).join("") + "</div>" : "") + "</div>" +
+      '<div class="card"><div class="field" style="margin-bottom:0"><label>Ma note sur la séance</label><textarea class="input" id="leNote" placeholder="Sensations, ce qui a marché, ce qu\'il faut retravailler…">' + esc(L.note || "") + "</textarea></div></div>" +
+      '<button class="btn" id="leSave">' + ic("check") + "Enregistrer la séance</button>" +
+      (done.length < items.length ? '<button class="btn ghost" id="leBack">' + ic("play") + "Reprendre la séance</button>" : "");
+    page(html);
+    on("leNote", "input", function (e) { L.note = e.target.value; persist("plans"); });
+    on("leSave", "click", function () {
+      plansState.journal = plansState.journal || [];
+      plansState.journal.push({ d: new Date(L.t0).toISOString(), ms: L.t1 - L.t0, n: items.length, done: done.length,
+        ex: items.map(function (s) { return { t: shorten(String(s.body).replace(/^\*\*([^*]+)\*\*.*$/, "$1"), 60), ok: !!s.done }; }),
+        res: res.map(function (r) { return r.id; }), note: ($("#leNote").value || "").trim() });
+      plansState.live = null;
+      persist("plans");
+      toast("Séance enregistrée");
+      go("train", {}, true);
+    });
+    on("leBack", "click", function () {
+      var k = items.map(function (s) { return s.done; }).indexOf(false);
+      L.i = Math.max(0, L.refs.findIndex(function (r) { return items[k] && r.id === items[k].id && r.pid === items[k].pid; }));
+      delete L.t1;
+      persist("plans");
+      go("live", {}, true);
+    });
+  };
+  // Dernières séances enregistrées
+  function journalCard() {
+    var j = (plansState.journal || []).slice(-5).reverse();
+    if (!j.length) return "";
+    return '<div class="card"><h2>Mes dernières séances</h2>' + j.map(function (x) {
+      return '<div class="ref"><b>' + esc(fmtDate(x.d, { weekday: "short", day: "numeric", month: "short" })) + "</b> · " + fmtMin(x.ms) + " · " + x.done + "/" + x.n + " exercices" +
+        '<span class="muted small" style="display:block;font-weight:600">' + esc(x.ex.filter(function (e) { return e.ok; }).map(function (e) { return e.t; }).join(", ")) + "</span>" +
+        (x.note ? '<span class="small" style="display:block;font-style:italic;margin-top:2px">' + esc(x.note) + "</span>" : "") + "</div>";
+    }).join("") + "</div>";
+  }
+
   VIEWS.train = function () {
     var wk = trainWeek();
     var all = [];
@@ -1518,23 +1671,25 @@
     var t0 = trainToday();
     var html = topbar("Entraînement");
 
-    // Aujourd'hui
+    // Séance en cours
+    if (plansState.live) {
+      var LV = plansState.live;
+      html += '<button class="list-btn lv-resume" data-go="live"><span class="ic">' + ic("play") + '</span><span><span class="t">Séance en cours</span><span class="s">Exercice ' +
+        Math.min(LV.i + 1, LV.refs.length) + " sur " + LV.refs.length + " · commencée à " + new Date(LV.t0).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) +
+        '</span></span><span class="go">' + ic("next") + "</span></button>";
+    }
+    // Aujourd'hui : la séance du jour en bref, et le bouton pour la commencer
     var todays = wk.ses.filter(function (s) { return s.day === wk.today; });
     html += '<div class="card today-card"><div class="k">Aujourd\'hui · ' + esc(fmtDate(t0, { weekday: "long", day: "numeric", month: "long" })) + "</div>";
     if (todays.length) {
-      html += todays.map(function (s) {
-        var i = all.push(s) - 1;
-        return '<div class="today-one ' + (s.done ? "done" : "") + '"><div class="big">' + sesSplit(s.body).t + "</div>" + (sesSplit(s.body).d ? '<div class="today-d">' + sesSplit(s.body).d + "</div>" : "") +
-          (s.origin >= 0 && s.origin !== s.day ? '<span class="pill gold">Prévue ' + DAY_NAMES[s.origin] + "</span>" : "") +
-          sesResults(s).map(function (r) { return '<span class="pill">' + esc(testById(r.t).name) + " " + resScore(r).txt + "</span>"; }).join("") +
-          (sesNote(s) ? '<span class="sess-note">' + ic("edit") + esc(shorten(sesNote(s).x, 90)) + "</span>" : "") +
-          '<div class="acts"><button class="btn ' + (s.done ? "ghost" : "") + '" data-tdone="' + i + '">' + ic("check") + (s.done ? "Faite" : "C'est fait") + "</button>" +
-          '<button class="btn ghost" data-tres="' + i + '">' + ic("chart") + "Résultat</button>" +
-          '<button class="btn ghost" data-tmore="' + i + '">' + ic("edit") + "Note</button></div></div>";
-      }).join("");
+      var tMin = todays.reduce(function (a, s) { return a + sesMin(s); }, 0), tLeft = todays.filter(function (s) { return !s.done; }).length;
+      html += '<div class="today-sum">' + todays.length + " exercice" + (todays.length > 1 ? "s" : "") + (tMin ? " · environ " + fmtLen(tMin) : "") +
+        (tLeft < todays.length ? " · " + (todays.length - tLeft) + " fait" + (todays.length - tLeft > 1 ? "s" : "") : "") + "</div>" +
+        todays.map(row).join("") +
+        (plansState.live ? "" : '<button class="btn lv-start" id="tStart">' + ic("play") + (tLeft ? "Commencer la séance" : "Refaire la séance") + "</button>");
     } else {
       html += '<div class="big">' + (wk.rest[wk.today] ? "Repos prévu aujourd'hui." : "Rien de prévu aujourd'hui.") + "</div>" +
-        '<p class="muted small" style="margin:4px 0 0;line-height:1.45">Tu t\'entraînes quand même ? Touche une séance de la semaine, puis « Je la fais aujourd\'hui ».</p>';
+        '<p class="muted small" style="margin:4px 0 0;line-height:1.45">Tu t\'entraînes quand même ? Touche un jour de ta semaine pour voir sa séance et la commencer.</p>';
     }
     html += "</div>";
 
@@ -1547,7 +1702,8 @@
       for (var d = 0; d < 7; d++) {
         var list = wk.ses.filter(function (s) { return s.day === d; });
         var date = addDays(wk.mon, d);
-        html += '<div class="day ' + (d === wk.today ? "today" : "") + (d < wk.today ? " gone" : "") + '"><div class="dlb">' + DAY_SHORT[d] + "<small>" + date.getDate() + "</small></div><div class=\"dbody\">" +
+        html += '<div class="day ' + (d === wk.today ? "today" : "") + (d < wk.today ? " gone" : "") + '">' + (list.length ? '<button class="dlb" data-day="' + d + '" aria-label="Voir la séance">' : '<div class="dlb">') + DAY_SHORT[d] + "<small>" + date.getDate() + "</small>" +
+          (list.length ? ic("play", "dplay") + "</button>" : "</div>") + '<div class="dbody">' +
           (list.length ? list.map(row).join("") : '<div class="rest">' + (wk.rest[d] ? "Repos" : "—") + "</div>") + "</div></div>";
       }
       var loose = wk.ses.filter(function (s) { return s.day < 0; });
@@ -1572,7 +1728,7 @@
         nx.tasks.map(function (t) { return '<div class="ref">' + inline(t.text) + "</div>"; }).join("") + "</details>";
     }
 
-    html += resultsCard(TESTS);
+    html += resultsCard(TESTS) + journalCard();
 
     var grid = SECTORS.map(function (s) {
       var n = nextTasks(s.id).filter(function (x) { return x.st !== "passe"; }).length;
@@ -1599,6 +1755,8 @@
     page(html);
 
     bindSessions(all, wk);
+    on("tStart", "click", function () { previewSheet(wk.today, wk); });
+    $$("[data-day]").forEach(function (b) { b.addEventListener("click", function () { previewSheet(+b.getAttribute("data-day"), wk); }); });
     $$("[data-tdone]").forEach(function (b) {
       b.addEventListener("click", function () { var s = all[+b.getAttribute("data-tdone")]; setSession(s, !s.done); if (!s.done) toast("Bravo, c'est noté"); rerender(); });
     });

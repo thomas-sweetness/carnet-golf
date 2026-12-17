@@ -627,3 +627,34 @@ details.card[open] > summary { margin-bottom: 4px; }
 .today-d { font-size: 14.5px; font-weight: 600; line-height: 1.45; color: var(--ink); margin: 0 0 6px; }
 .today-d a { color: var(--primary); font-weight: 700; }
 .today-one.done .today-d { color: var(--muted); }
+
+/* ---------- Mode séance ---------- */
+.today-sum { font-size: 14px; font-weight: 700; color: var(--muted); margin: 4px 0 8px; }
+.lv-start { margin-top: 14px; padding: 17px 16px; font-size: 16px; }
+.lv-resume { margin-bottom: 12px; box-shadow: inset 0 0 0 2px var(--accent), var(--shadow); }
+.lv-resume .ic { background: var(--accent-soft); color: var(--accent); }
+button.dlb { border: none; background: transparent; font: inherit; padding: 2px 0 0; cursor: pointer; }
+.dlb .dplay { display: block; width: 22px; height: 22px; margin: 4px auto 0; padding: 4px; border-radius: 50%; background: var(--primary); color: var(--primary-ink); fill: currentColor; }
+.pv { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.pv:last-of-type { border-bottom: none; }
+.pv-n, .lv-row .pv-n { width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--surface-2); display: grid; place-items: center; font-weight: 800; font-size: 13px; }
+.pv.done .pv-n, .lv-row.done .pv-n { background: var(--primary); color: var(--primary-ink); }
+.pv-n .i { width: 15px; height: 15px; }
+.pv-t { font-size: 15px; line-height: 1.4; }
+.pv-d { font-size: 13px; color: var(--muted); font-weight: 600; line-height: 1.4; margin-top: 2px; }
+.pv.done .pv-t { color: var(--muted); text-decoration: line-through; }
+.lv-clock { margin-left: auto; font-weight: 800; font-size: 18px; font-variant-numeric: tabular-nums; color: var(--primary); background: var(--primary-soft); padding: 8px 12px; border-radius: 12px; }
+.lv-prog { margin: 0 2px 14px; font-size: 13px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.lv-card { padding: 20px 18px; }
+.lv-t { font-size: 24px; line-height: 1.25; margin: 12px 0 10px; letter-spacing: -0.01em; }
+.lv-t b { font-weight: 800; }
+.lv-d { font-size: 17px; line-height: 1.5; font-weight: 600; }
+.lv-d a { color: var(--primary); font-weight: 700; }
+.lv-goal { margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: var(--accent-soft); font-size: 14px; line-height: 1.45; font-weight: 600; }
+.lv-main { padding: 19px 16px; font-size: 17px; }
+.btn[disabled] { opacity: 0.4; }
+.lv-row { display: flex; gap: 12px; align-items: center; padding: 8px 0; font-size: 14.5px; line-height: 1.35; }
+.lv-row.now { font-weight: 800; }
+.lv-row.now .pv-n { box-shadow: inset 0 0 0 2px var(--primary); color: var(--primary); }
+.lv-row.done > span:last-child { color: var(--muted); }
+.pv-d a { color: var(--primary); font-weight: 700; }
