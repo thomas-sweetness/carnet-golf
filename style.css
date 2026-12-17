@@ -603,3 +603,27 @@ details.card[open] > summary { margin-bottom: 4px; }
 .kpis3 { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; }
 .kpis3 small { display: block; font-size: 11.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .kpis3 b { display: block; font-size: 22px; font-weight: 800; margin-top: 4px; }
+
+/* ---------- Progression des plans et création de programme ---------- */
+.plan-btn .pb { flex: 1; min-width: 0; }
+.plan-btn .pill { vertical-align: 2px; margin-left: 4px; }
+.plan-btn .bar { margin-top: 8px; }
+.tile-prog { display: block; margin-top: 8px; }
+.tile-prog .ds { font-weight: 800; color: var(--primary); }
+.tile-prog .bar { margin-top: 4px; height: 5px; }
+.gex { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.gex:last-child { border-bottom: none; padding-bottom: 0; }
+.gex-t { font-size: 15px; line-height: 1.4; }
+.gex-t .pill { margin-right: 6px; }
+.gex-d { font-size: 14px; color: var(--muted); font-weight: 600; line-height: 1.45; margin-top: 4px; }
+.gex-s { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.gex-s a { color: var(--primary); }
+.gex-s .chip { display: inline-flex; align-items: center; gap: 5px; padding: 7px 12px; font-size: 13px; flex: none; }
+.gex-s .chip .i { width: 15px; height: 15px; }
+.sess-b .tx b { font-weight: 800; }
+.sess-d { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; color: var(--muted); font-weight: 600; line-height: 1.4; margin-top: 2px; }
+.sess-d a { color: inherit; }
+.sess.done .sess-d { opacity: 0.6; }
+.today-d { font-size: 14.5px; font-weight: 600; line-height: 1.45; color: var(--ink); margin: 0 0 6px; }
+.today-d a { color: var(--primary); font-weight: 700; }
+.today-one.done .today-d { color: var(--muted); }

@@ -441,6 +441,7 @@
       '<span style="margin-left:auto">' + ic("next") + "</span></button>" : "";
     var nt = nextTaskAny();
     var tw = trainWeek(), tt = tw.ses.filter(function (s) { return s.day === tw.today && !s.done; })[0];
+    var hp = activePlan() || tw.plan, hpr = hp ? planProgress(hp) : null;
     var idx = profile.index != null && profile.index !== "" ? ' · <b class="idx">Index ' + fmtIndex(profile.index) + "</b>" : "";
     page('<div class="home-head"><div class="hello">' + greeting() + " " + esc(profile.name) + "<small>" + esc(today) + idx + "</small></div>" +
       '<button class="icon-btn" data-go="settings" aria-label="Réglages">' + ic("gear") + "</button></div>" +
@@ -450,7 +451,8 @@
       '<button class="tile wide play" data-go="newround"><span class="ic">' + ic("flag") + '</span><span><span class="lb">Jouer une partie</span>' +
       '<span class="ds">Entraînement ou compétition, 9 ou 18 trous</span></span><span class="go">' + ic("next") + "</span></button>" +
       '<button class="tile" data-go="train"><span class="ic">' + ic("target") + '</span><span><span class="lb">Entraînement</span><span class="ds">' +
-      esc(tt ? "Aujourd'hui · " + shorten(tt.body, 38) : nt ? nt.sectorLabel + " · " + shorten(nt.task.text, 38) : "Secteurs et plans") + "</span></span></button>" +
+      esc(tt ? "Aujourd'hui · " + shorten(tt.body, 38) : nt ? nt.sectorLabel + " · " + shorten(nt.task.text, 38) : "Secteurs et plans") + "</span>" +
+      (hpr && hpr.total ? '<span class="tile-prog"><span class="ds">' + hpr.pct + " % du plan</span>" + progBar(hpr.pct) + "</span>" : "") + "</span></button>" +
       '<button class="tile" data-go="clubs"><span class="ic gold">' + ic("club") + '</span><span><span class="lb">Mes clubs</span><span class="ds">Distances de chaque club</span></span></button>' +
       '<button class="tile" data-go="carnet"><span class="ic gold">' + ic("book") + '</span><span><span class="lb">Carnet de parcours</span><span class="ds">' +
       COURSE_IDS.length + " parcours, notes par trou</span></span></button>" +
@@ -705,7 +707,7 @@
     { id: "driver", label: "Driver", icon: "driver", desc: "Mises en jeu, bois 3", color: "#2f7fd1",
       re: /driver|drive\b|drives|bois 3|couloir de d[ée]part|d[ée]parts? de pr[ée]cision|mise en jeu/i },
     { id: "long", label: "Long jeu", icon: "irons", desc: "Fers, par 3 longs", color: "#7a5bd1",
-      re: /\bfers?\b|par 3 longs?|grand jeu|carrys?/i },
+      re: /\bfers?\b|par 3 longs?|grand jeu|long jeu|carrys?/i },
     { id: "approche", label: "Approche", icon: "approach", desc: "Pitching, wedging, chip", color: "#c9952b",
       re: /wedge|approche|pitch|chip|petit jeu|\b56°|\b60°|80 et 105|80-105/i },
     { id: "bunker", label: "Bunker", icon: "bunker", desc: "Sorties de bunker", color: "#b8862e",
@@ -713,7 +715,7 @@
     { id: "physique", label: "Physique", icon: "body", desc: "Mobilité, gainage", color: "#c4452f",
       re: /physique|mobilit[ée]|gainage|renforcement/i },
     { id: "situation", label: "Mise en situation", icon: "game", desc: "Parcours, up & down, jeux", color: "#0f6b6b",
-      re: /parcours d'[ée]cole|9 trous|18 trous|partie|virtuel|up ?& ?down|tours?\b|stableford|simulation|jeux? de/i }
+      re: /parcours d'[ée]cole|mise en situation|9 trous|18 trous|partie|virtuel|up ?& ?down|tours?\b|stableford|simulation|jeux? de/i }
   ];
   function sectorById(id) { return SECTORS.filter(function (s) { return s.id === id; })[0]; }
   function sectorsOf(text) { return SECTORS.filter(function (s) { return s.re.test(text); }).map(function (s) { return s.id; }); }
@@ -896,7 +898,8 @@
     ensureTrain();
     var t0 = trainToday(), mon = addDays(t0, -dayIdx(t0));
     var plan = null, week = null, pp = null;
-    allPlans().some(function (p) {
+    var act = planById(plansState.active);
+    (act ? [act] : []).concat(allPlans().filter(function (p) { return p !== act; })).some(function (p) {
       var q = parsePlan(p);
       var w = q.weeks.filter(function (w) { return w.date && t0 >= w.date && t0 < addDays(w.date, 7); })[0];
       if (w) { plan = p; week = w; pp = q; return true; }
@@ -909,7 +912,8 @@
       if (td.days.length) td.days.forEach(function (d) { ses.push(mkSes(plan.id, t, t.key + "@" + d, td.body, d)); });
       else ses.push(mkSes(plan.id, t, t.key, t.text, -1));
     });
-    var rp = plan && pp.rows.length ? plan : allPlans().filter(function (p) { return parsePlan(p).rows.length; })[0];
+    // Semaine type : celle du plan suivi ; un programme sans semaine type laisse les autres jours libres
+    var rp = plan ? (pp.rows.length ? plan : null) : allPlans().filter(function (p) { return parsePlan(p).rows.length; })[0];
     if (rp) parsePlan(rp).rows.forEach(function (r) {
       rowDays(r.day).forEach(function (d) {
         if (ses.some(function (s) { return s.origin === d; })) return;
@@ -933,9 +937,14 @@
     out.sort(function (a, b) { return b.week.date - a.week.date; });
     return out;
   }
-  function nextWeek(mon) {
+  // Exercice d'un programme créé : « **Nom** (15 min, approche) : description » → nom et durée, puis description
+  function sesSplit(body) {
+    var m = String(body).match(/^\*\*([^*]+)\*\*\s*\((\d+) min[^)]*\)\s*:\s*([\s\S]*)$/);
+    return m ? { t: "<b>" + esc(m[1]) + "</b> · " + m[2] + " min", d: inline(m[3]) } : { t: inline(body), d: "" };
+  }
+  function nextWeek(mon, first) {
     var nm = addDays(mon, 7), res = null;
-    allPlans().some(function (p) {
+    (first ? [first] : allPlans()).some(function (p) {
       var q = parsePlan(p);
       var w = q.weeks.filter(function (w) { return w.date && w.date >= nm && w.date < addDays(nm, 7); })[0];
       if (w) res = { plan: p, week: w, tasks: q.tasks.filter(function (t) { return t.week === w; }) };
@@ -1121,7 +1130,7 @@
     sesResults(s).forEach(function (r) { meta.push('<span class="pill">' + esc(testById(r.t).name) + " " + resScore(r).txt + "</span>"); });
     var note = sesNote(s);
     return '<div class="sess ' + (s.done ? "done" : "") + '"><input type="checkbox" class="check" data-si="' + i + '" ' + (s.done ? "checked" : "") + ' aria-label="Faite" />' +
-      '<button class="sess-b" data-si="' + i + '"><span class="tx">' + inline(s.body) + "</span>" +
+      '<button class="sess-b" data-si="' + i + '"><span class="tx">' + sesSplit(s.body).t + "</span>" + (sesSplit(s.body).d ? '<span class="sess-d">' + sesSplit(s.body).d + "</span>" : "") +
       (meta.length ? '<span class="meta">' + meta.join("") + "</span>" : "") +
       (note ? '<span class="sess-note">' + ic("edit") + esc(shorten(note.x, 90)) + "</span>" : "") + "</button></div>";
   }
@@ -1130,7 +1139,8 @@
     var where = s.past ? (s.task && s.task.week ? s.task.week.label : "") : s.day >= 0 ? "Prévue " + DAY_NAMES[s.day] + (s.day !== s.origin && s.origin >= 0 ? " (à l'origine " + DAY_NAMES[s.origin] + ")" : "") : "Sans jour fixé cette semaine";
     var note = sesNote(s);
     var res = sesResults(s);
-    var h = "<h3>" + inline(s.body) + "</h3><p>" + esc(where) + "</p>";
+    var sp = sesSplit(s.body);
+    var h = "<h3>" + sp.t + "</h3>" + (sp.d ? '<p style="color:var(--ink)">' + sp.d + "</p>" : "") + "<p>" + esc(where) + "</p>";
     if (!s.past && wk && s.day !== wk.today) h += '<button class="btn" id="ssToday">' + ic("target") + "Je la fais aujourd'hui</button>";
     if (!s.past && s.origin >= 0 && s.day !== s.origin) h += '<button class="btn ghost" id="ssBack">' + ic("back") + "Remettre au " + DAY_NAMES[s.origin] + "</button>";
     h += '<button class="btn ' + (s.done ? "ghost" : "line") + '" id="ssDone">' + ic("check") + (s.done ? "Marquer comme pas faite" : "C'est fait") + "</button>";
@@ -1238,6 +1248,269 @@
       .replace(/`([^`]+)`/g, "<code>$1</code>");
   }
 
+  // =====================================================================
+  // Bibliothèque d'exercices et création d'un programme
+  // =====================================================================
+  var SRC = {
+    dicks: ["Dick's Pro Tips", "https://www.dickssportinggoods.com/protips/sports-and-activities/golf/starting-your-putt-on-the-proper-line-with-the-gate-drill"],
+    gdigest: ["Golf Digest", "https://www.golfdigest.com/story/the-15-best-golf-practice-games"],
+    decaPutt: ["Decathlon Conseil Sport", "https://conseilsport.decathlon.fr/comment-gagner-en-regularite-au-putting"],
+    decaPhys: ["Decathlon Conseil Sport", "https://conseilsport.decathlon.fr/quelle-preparation-physique-pour-le-golfeur-confirme-physique"],
+    gcomDist: ["Golf.com", "https://golf.com/instruction/short-game/scoring-key-third-down-golf/"],
+    gcom6: ["Golf.com", "https://golf.com/instruction/6-drills-get-game-sharp-tee-to-green/"],
+    gcomHip: ["Golf.com", "https://golf.com/instruction/fitness/why-mobility-essential-your-golf-swing/"],
+    pgaSticks: ["PGA of America", "https://pga.com/story/the-3-best-alignment-stick-drills-to-play-better-golf"],
+    pgaBunker: ["PGA of America", "https://www.pga.com/story/success-in-the-bunker-starts-with-forgetting-about-the-ball"],
+    titBunker: ["Titleist", "https://www.titleist.com/videos/instruction/bunker-line-drill"],
+    hmDriver: ["HackMotion", "https://hackmotion.com/best-driver-drills/"],
+    hmShort: ["HackMotion", "https://hackmotion.com/best-short-game-drills/"],
+    teech: ["Teech Golf", "https://www.teech-golf.com/en/blog/articles/3-drills-incontournables-pour-bien-taper-ses-fers-inspires-des-videos-a-plus-de-3-millions-de-vues-sur-youtube"],
+    belvApp: ["Golf du Belvédère", "https://www.golfdubelvedere.fr/en/sentrainer-au-petit-jeu-au-golf/exercices-dapproche-au-golf"],
+    belv60: ["Golf du Belvédère", "https://www.golfdubelvedere.fr/en/play-golf-in-annecy/comment-faire-un-bon-entrainement-au-practice-de-golf"],
+    burnHML: ["Golf Burnaby", "https://www.golfburnaby.ca/whats-new/chipping-drill-high-medium-low"],
+    burnZone: ["Golf Burnaby", "https://www.golfburnaby.ca/whats-new/chipping-drill-landing-zones"],
+    utah: ["University of Utah Health", "https://healthcare.utah.edu/healthfeed/2017/06/exercises-every-golfer"],
+    mgs: ["MyGolfSpy", "https://mygolfspy.com/news-opinion/golf-fitness-add-mobility-to-improve-your-swing/"]
+  };
+  // Exercices rédigés pour l'appli ; la source indique d'où vient l'idée
+  var EX_LIB = [
+    ["putting", 15, "Porte de putting", "Deux tees à peine plus larges que la tête du putter, à 1,5 m du trou. 20 putts qui passent la porte sans la toucher.", "dicks"],
+    ["putting", 15, "Tour de l'horloge", "6 balles en cercle à 1 m du trou. Toutes rentrées : on recule à 1,5 m puis 2 m. Un raté, on recommence le cercle.", "gdigest"],
+    ["putting", 15, "Zone de vitesse", "Un club posé à 60 cm derrière le trou. 10 putts de 6 à 10 m : la balle doit passer le trou sans toucher le club.", "gcomDist"],
+    ["putting", 15, "Échelle de putts longs", "5 balles à 6, 9, 12 et 15 m. Chaque balle doit finir à moins d'un mètre du trou. Compter les réussites sur 20.", "decaPutt"],
+    ["putting", 15, "Série 1-2-3 m", "3 balles à 1 m, 2 m et 3 m. On passe à la distance suivante seulement si les 3 sont rentrées.", "decaPutt"],
+    ["putting", 20, "9 trous de putting", "9 putts de distances et pentes différentes, on termine chaque trou. Par 18 : noter le score.", "gdigest"],
+    ["driver", 20, "Fairway virtuel", "Choisir deux repères du practice comme bords du fairway. 14 balles en changeant de trou imaginaire à chaque fois, routine complète. Compter les fairways.", "belv60"],
+    ["driver", 15, "Bâtons d'alignement", "Un bâton le long des pieds, un autre vers la cible. 10 drives en vérifiant l'alignement des pieds, hanches et épaules avant chaque balle.", "pgaSticks"],
+    ["driver", 15, "Porte de trajectoire", "Deux tees (ou couvre-clubs) de part et d'autre de la trajectoire du club, juste après la balle. 10 drives sans les toucher.", "hmDriver"],
+    ["driver", 15, "Pieds joints au driver", "10 drives pieds joints à 70 % de vitesse : équilibre et centrage avant tout.", "hmDriver"],
+    ["driver", 15, "Serviette sous les bras", "Une serviette coincée sous les deux aisselles. Swings 3/4 sans la faire tomber, pour garder bras et corps connectés.", "gcom6"],
+    ["driver", 15, "Centrage sur la face", "Marquer la face (spray pied, poudre ou feutre effaçable). 10 drives, compter les impacts au centre.", "hmDriver"],
+    ["long", 15, "Drill serviette", "Une serviette 15-20 cm derrière la balle. 20 balles au fer 7 sans toucher la serviette : contact balle puis sol.", "teech"],
+    ["long", 15, "Pieds joints aux fers", "15 balles au fer 7 pieds joints, swing 3/4. Rythme et équilibre.", "teech"],
+    ["long", 20, "9 trajectoires", "Au fer 7 : haute, moyenne, basse, chacune en draw, droite et fade. Une balle par trajectoire, deux tours.", "gdigest"],
+    ["long", 20, "Une cible, un club à chaque balle", "10 balles, à chaque fois un club et une cible différents, routine complète. Pas deux balles identiques de suite.", "belv60"],
+    ["long", 15, "Demi-swing 9 h - 3 h", "15 balles au fer 7 en demi-swing. Viser un contact plein et une direction stable.", "gcom6"],
+    ["long", 20, "Mesure des carrys", "5 balles par fer, noter où elles atterrissent et reporter la moyenne dans Mes clubs.", null],
+    ["approche", 15, "Zone d'atterrissage", "Une serviette au sol comme zone de chute. 10 chips qui doivent atterrir dessus puis rouler vers le trou.", "burnZone"],
+    ["approche", 15, "Haut, moyen, bas", "Même trou, trois clubs (SW, PW, fer 8) : une balle haute, une moyenne, une roulée. Trois séries.", "burnHML"],
+    ["approche", 20, "Échelle de pitchs", "10 balles à 10, 20, 30 et 40 m, cible = un cerceau ou un parapluie. Noter le pourcentage de réussite.", "belvApp"],
+    ["approche", 15, "Chips roulés au fer 8", "10 chips depuis le bord du green au fer 8. Objectif : 7 à moins d'un mètre.", "hmShort"],
+    ["approche", 20, "Lies variés", "10 balles autour du green : rough, terre dure, pente. Une approche puis on regarde où elle finit. Noter combien à moins de 2 m.", "hmShort"],
+    ["bunker", 15, "Ligne dans le sable", "Tracer une ligne perpendiculaire à la cible. Frapper le sable juste sur la ligne, le plus de fois d'affilée, puis avec 3 balles posées juste devant.", "pgaBunker"],
+    ["bunker", 15, "Contrôle du point d'entrée", "Une ligne, une balle au bout. 10 sorties en regardant où le club entre dans le sable après chaque coup.", "titBunker"],
+    ["bunker", 20, "Trois distances en bunker", "Cibles à 5, 10 et 15 m. 5 balles par cible en changeant seulement la longueur du swing.", null],
+    ["bunker", 15, "Cercle de 3 m", "10 sorties vers un trou. Compter celles qui finissent dans un rayon de 3 m.", null],
+    ["bunker", 15, "Balles enterrées", "5 balles enfoncées dans le sable. Face plus fermée, frapper fort derrière la balle. Compter les sorties sur le green.", null],
+    ["physique", 10, "Livre ouvert", "Couché sur le côté, genoux pliés : ouvrir le bras du dessus vers l'arrière en suivant du regard. 10 par côté.", "utah"],
+    ["physique", 10, "Hanches 90/90", "Assis, une jambe devant et une derrière à 90°. Tenir 30 secondes par côté en se grandissant.", "utah"],
+    ["physique", 10, "Cercles de hanche debout", "Debout, en appui, dessiner le plus grand cercle possible avec le genou. 5 cercles lents par côté.", "utah"],
+    ["physique", 10, "Rotation thoracique à genou", "Un genou au sol, mains derrière la tête : tourner le buste vers la jambe avant. 10 par côté.", "mgs"],
+    ["physique", 10, "Figure 4 actif", "Allongé, cheville posée sur le genou opposé : pousser le genou vers l'extérieur puis le ramener, en contrôlant. 10 par côté.", "gcomHip"],
+    ["physique", 15, "Gainage", "3 x 30 secondes de planche, puis 2 x 20 secondes de planche latérale de chaque côté.", "decaPhys"],
+    ["situation", 25, "Par 18", "9 positions autour du green, un club d'approche et le putter, une balle. Chaque trou est un par 2 : viser 18.", "gdigest"],
+    ["situation", 25, "Parcours connu au practice", "Jouer un parcours que tu connais trou par trou au practice, avec le club prévu et une cible de la largeur du fairway. Coup réussi = par, raté = bogey.", null],
+    ["situation", 20, "10 balles sous routine", "10 balles, chacune avec la routine complète et une cible annoncée. Compter les coups réussis.", "belv60"],
+    ["situation", 30, "Pire balle sur 9 trous", "Jouer deux balles à chaque coup et garder la moins bonne. Un bon test de régularité.", null],
+    ["situation", 25, "Up & down 9 positions", "9 balles autour du green (rough, pente, bunker) : une approche et un putt. Compter les up & down réussis.", null]
+  ].map(function (e, i) {
+    var s = e[4] ? SRC[e[4]] : null;
+    return { id: "lib" + i, sector: e[0], dur: e[1], name: e[2], desc: e[3], src: s ? s[0] : null, url: s ? s[1] : null, from: "Bibliothèque" };
+  });
+
+  // Exercices tirés de tes plans (exercices de référence, détail des séances, exercices ajoutés), gardés même si un plan est retiré
+  function harvestPlans() {
+    ensureTrain();
+    var lib = plansState.exlib = plansState.exlib || {};
+    var changed = false;
+    function add(text, sectors, from) {
+      // Seuls les exercices nommés en gras (« **Échelle wedges** : … ») sont gardés, sauf ceux que tu ajoutes toi-même
+      var mine = from === "Mes exercices";
+      var m = text.match(/^\*\*([^*]{3,60})\*\*\s*[:—–-]?\s*(.*)$/);
+      if (!m && mine) m = [text, shorten(text, 40), text];
+      if (!m || (!mine && (/\]\(https?:/.test(text) || /principe|objectif|comment /i.test(m[1]) || (m[2] || "").length < 15))) return;
+      var sec = mine ? sectors : sectorsOf(m[1]);
+      if (!sec.length) sec = sectorsOf(m[2] || "");
+      if (!sec.length) sec = sectors;
+      if (!sec.length) return;
+      var k = "px" + hash(text);
+      if (lib[k]) return;
+      var dm = text.match(/(\d{1,2})\s*min/);
+      lib[k] = { id: k, sector: sec[0], dur: dm ? Math.min(40, Math.max(10, +dm[1])) : 20, name: cap(m[1].trim()), desc: cap((m[2] || "").trim()), from: from };
+      changed = true;
+    }
+    allPlans().forEach(function (p) {
+      if (p.gen) return;
+      var q = parsePlan(p);
+      q.refs.forEach(function (r) { if (/exercice|d[ée]tail|s[ée]ance/i.test(r.h2)) add(r.text, r.sectors, p.title); });
+      if (p.id === "mine") q.tasks.forEach(function (t) { add(t.text.replace(/\s*\((putting|driver|long jeu|approche|bunker|physique|mise en situation)\)\s*$/i, ""), t.sectors, "Mes exercices"); });
+    });
+    if (changed) persist("plans");
+    return Object.keys(lib).map(function (k) { return lib[k]; });
+  }
+  function exPool(sector) {
+    var seen = {};
+    return harvestPlans().concat(EX_LIB).filter(function (e) {
+      if (e.sector !== sector || !e.desc || /^pl/.test(e.id)) return false;
+      var n = e.name.toLowerCase();
+      if (seen[n]) return false;
+      seen[n] = true;
+      return true;
+    });
+  }
+
+  // Plan actif et progression
+  function activePlan() { ensureTrain(); return planById(plansState.active) || null; }
+  function planProgress(p) {
+    var t = parsePlan(p).tasks;
+    var d = t.filter(function (x) { return isTaskDone(p.id, x); }).length;
+    return { done: d, total: t.length, pct: t.length ? Math.round(100 * d / t.length) : 0 };
+  }
+  function progBar(pct) { return '<span class="bar"><i style="width:' + pct + '%"></i></span>'; }
+
+  // Création d'un programme
+  var MONTH_ABBR = ["janv", "févr", "mars", "avr", "mai", "juin", "juil", "août", "sept", "oct", "nov", "déc"];
+  var DURS = [{ v: "1j", l: "1 jour", days: 1 }, { v: "3j", l: "3 jours", days: 3 }, { v: "5j", l: "5 jours", days: 5 },
+    { v: "1s", l: "1 semaine", days: 7, pick: true }, { v: "2s", l: "2 semaines", days: 14, pick: true }, { v: "1m", l: "1 mois", days: 28, pick: true }];
+  var gen = null;
+  function genReset() {
+    var t = trainToday();
+    gen = { dur: "1s", start: t.getFullYear() + "-" + ("0" + (t.getMonth() + 1)).slice(-2) + "-" + ("0" + t.getDate()).slice(-2),
+      days: [0, 2, 3], len: 60, sectors: [], draft: null };
+  }
+  function genDates() {
+    var D = DURS.filter(function (d) { return d.v === gen.dur; })[0];
+    var p = gen.start.split("-"), s = new Date(+p[0], +p[1] - 1, +p[2]), out = [];
+    for (var i = 0; i < D.days; i++) {
+      var d = addDays(s, i);
+      if (!D.pick || gen.days.indexOf(dayIdx(d)) >= 0) out.push(d);
+    }
+    return out;
+  }
+  // Remplit chaque séance selon sa durée, en alternant les secteurs et en évitant de répéter un exercice trop tôt
+  function genDraft() {
+    var used = {}, rot = 0;
+    var pools = {};
+    gen.sectors.forEach(function (s) { pools[s] = exPool(s); });
+    function pick(sec, avoid) {
+      var pool = pools[sec].filter(function (e) { return avoid.indexOf(e.id) < 0; });
+      if (!pool.length) return null;
+      var min = Math.min.apply(null, pool.map(function (e) { return used[e.id] || 0; }));
+      var c = pool.filter(function (e) { return (used[e.id] || 0) === min; });
+      var e = c[Math.floor(Math.random() * c.length)];
+      used[e.id] = (used[e.id] || 0) + 1;
+      return e;
+    }
+    return genDates().map(function (d) {
+      var list = [], tot = 0, guard = 0;
+      while ((tot < gen.len - 8 || !list.length) && list.length < 6 && guard++ < 20) {
+        var sec = gen.sectors[rot++ % gen.sectors.length];
+        var e = pick(sec, list.map(function (x) { return x.id; }));
+        if (!e) continue;
+        list.push(e); tot += e.dur;
+      }
+      return { date: d, ex: list };
+    });
+  }
+  function exLine(e) {
+    return "**" + e.name + "** (" + e.dur + " min, " + sectorById(e.sector).label.toLowerCase() + ") : " + e.desc + (e.url ? " [" + e.src + "](" + e.url + ")" : "");
+  }
+  function genMarkdown(name) {
+    var md = "# " + name + "\n\nProgramme créé dans l'appli le " + fmtDate(new Date()) + " : " + gen.draft.length + " séance" + (gen.draft.length > 1 ? "s" : "") +
+      " de " + fmtLen(gen.len) + ", " + gen.sectors.map(function (s) { return sectorById(s).label; }).join(", ") + ".\n\n## Programme\n";
+    var wk = null, n = 0;
+    gen.draft.forEach(function (s) {
+      var mon = addDays(s.date, -dayIdx(s.date));
+      if (!wk || +wk !== +mon) {
+        wk = mon; n++;
+        md += "\n**S" + n + " · " + mon.getDate() + " " + MONTH_ABBR[mon.getMonth()] + " — Semaine " + n + "**\n";
+      }
+      s.ex.forEach(function (e) { md += "- [ ] " + cap(DAY_NAMES[dayIdx(s.date)]) + " : " + exLine(e) + "\n"; });
+    });
+    return md;
+  }
+  function fmtLen(m) { return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) : ""); }
+
+  VIEWS.create = function () {
+    if (!gen) genReset();
+    var D = DURS.filter(function (d) { return d.v === gen.dur; })[0];
+    function chipsH(id, items, isOn) {
+      return '<div class="chips" id="' + id + '">' + items.map(function (i) { return '<button class="chip ' + (isOn(i.v) ? "on" : "") + '" data-v="' + i.v + '">' + i.l + "</button>"; }).join("") + "</div>";
+    }
+    var html = topbar("Créer mon entraînement") + '<p class="lead">Choisis la durée, tes jours et tes secteurs : l\'appli te propose des exercices, tu ajustes, puis tu crées ton programme.</p>' +
+      '<div class="card"><div class="field"><label>Durée du programme</label>' + chipsH("gDur", DURS, function (v) { return v === gen.dur; }) + "</div>" +
+      '<div class="field"><label>Début</label><input class="input" type="date" id="gStart" value="' + gen.start + '" /></div>' +
+      (D.pick ? '<div class="field"><label>Mes jours d\'entraînement</label>' + chipsH("gDays", DAY_SHORT.map(function (l, i) { return { v: i, l: l }; }), function (v) { return gen.days.indexOf(v) >= 0; }) + "</div>"
+        : '<p class="muted small" style="margin:-4px 0 14px">' + D.days + " jour" + (D.days > 1 ? "s" : "") + " d'affilée à partir du début.</p>") +
+      '<div class="field"><label>Durée d\'une séance</label>' + chipsH("gLen", [30, 60, 90, 120].map(function (m) { return { v: m, l: fmtLen(m) }; }), function (v) { return v === gen.len; }) + "</div>" +
+      '<div class="field" style="margin-bottom:0"><label>Secteurs à travailler</label>' + chipsH("gSec", SECTORS.map(function (s) { return { v: s.id, l: s.label }; }), function (v) { return gen.sectors.indexOf(v) >= 0; }) + "</div></div>" +
+      '<button class="btn" id="gGo">' + ic("shuffle") + (gen.draft ? "Refaire une proposition" : "Proposer un programme") + "</button>";
+    if (gen.draft) {
+      var nEx = 0;
+      html += '<h2 class="sec-h">Proposition · ' + gen.draft.length + " séance" + (gen.draft.length > 1 ? "s" : "") + "</h2>" + gen.draft.map(function (s, si) {
+        var tot = s.ex.reduce(function (a, e) { return a + e.dur; }, 0);
+        return '<div class="card"><div class="week-h"><h2>' + esc(fmtDate(s.date, { weekday: "long", day: "numeric", month: "short" })) + '</h2><span class="pill">' + tot + " min</span></div>" +
+          s.ex.map(function (e, ei) {
+            nEx++;
+            return '<div class="gex"><div class="gex-t"><span class="pill" style="background:' + sectorById(e.sector).color + '22;color:' + sectorById(e.sector).color + '">' + sectorById(e.sector).label + "</span><b>" + esc(e.name) + "</b> · " + e.dur + " min</div>" +
+              '<div class="gex-d">' + esc(e.desc) + "</div>" +
+              '<div class="gex-s">' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener">' + esc(e.src) + "</a>" : esc(e.from === "Bibliothèque" ? "Exercice de la bibliothèque" : "Tiré de : " + e.from)) +
+              '<button class="chip" data-sw="' + si + "-" + ei + '">' + ic("shuffle") + "Changer</button></div></div>";
+          }).join("") + "</div>";
+      }).join("");
+      html += '<div class="card"><div class="field" style="margin-bottom:0"><label>Nom du programme</label><input class="input" id="gName" value="' + esc(gen.name || "") + '" /></div></div>' +
+        '<button class="btn" id="gCreate">' + ic("check") + "Créer le programme</button>";
+    }
+    page(html);
+    function redraw() { var y = window.scrollY; VIEWS.create(); window.scrollTo(0, y); }
+    $$("#gDur .chip").forEach(function (b) { b.addEventListener("click", function () { gen.dur = b.getAttribute("data-v"); gen.draft = null; redraw(); }); });
+    $$("#gLen .chip").forEach(function (b) { b.addEventListener("click", function () { gen.len = +b.getAttribute("data-v"); gen.draft = null; redraw(); }); });
+    $$("#gDays .chip").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var v = +b.getAttribute("data-v"), i = gen.days.indexOf(v);
+        if (i >= 0) gen.days.splice(i, 1); else gen.days.push(v);
+        gen.draft = null; redraw();
+      });
+    });
+    $$("#gSec .chip").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var v = b.getAttribute("data-v"), i = gen.sectors.indexOf(v);
+        if (i >= 0) gen.sectors.splice(i, 1); else gen.sectors.push(v);
+        gen.draft = null; redraw();
+      });
+    });
+    on("gStart", "change", function (e) { if (e.target.value) { gen.start = e.target.value; gen.draft = null; redraw(); } });
+    on("gName", "input", function (e) { gen.name = e.target.value; });
+    on("gGo", "click", function () {
+      if (!gen.sectors.length) { toast("Choisis au moins un secteur"); return; }
+      if (!genDates().length) { toast("Choisis au moins un jour d'entraînement"); return; }
+      gen.draft = genDraft();
+      var p = gen.start.split("-");
+      gen.name = "Mon programme " + gen.sectors.map(function (s) { return sectorById(s).label.toLowerCase(); }).join(" + ") + " · " + (+p[2]) + " " + MONTH_ABBR[+p[1] - 1];
+      redraw();
+      setTimeout(function () { var h = $(".sec-h"); if (h) h.scrollIntoView({ behavior: "smooth" }); }, 50);
+    });
+    $$("[data-sw]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var ij = b.getAttribute("data-sw").split("-"), s = gen.draft[+ij[0]], e = s.ex[+ij[1]];
+        var pool = exPool(e.sector).filter(function (x) { return !s.ex.some(function (y) { return y.id === x.id; }); });
+        if (!pool.length) { toast("Pas d'autre exercice " + sectorById(e.sector).label.toLowerCase() + " disponible"); return; }
+        s.ex[+ij[1]] = pool[Math.floor(Math.random() * pool.length)];
+        redraw();
+      });
+    });
+    on("gCreate", "click", function () {
+      var name = ($("#gName").value || "").trim() || "Mon programme";
+      var id = "g_" + Date.now().toString(36);
+      plansState.custom.push({ id: id, title: name, md: genMarkdown(name), gen: true });
+      plansState.active = id;
+      persist("plans");
+      gen = null;
+      toast("Programme créé : c'est ton plan actif");
+      go("train", {}, true);
+    });
+  };
+
   VIEWS.train = function () {
     var wk = trainWeek();
     var all = [];
@@ -1251,7 +1524,7 @@
     if (todays.length) {
       html += todays.map(function (s) {
         var i = all.push(s) - 1;
-        return '<div class="today-one ' + (s.done ? "done" : "") + '"><div class="big">' + inline(s.body) + "</div>" +
+        return '<div class="today-one ' + (s.done ? "done" : "") + '"><div class="big">' + sesSplit(s.body).t + "</div>" + (sesSplit(s.body).d ? '<div class="today-d">' + sesSplit(s.body).d + "</div>" : "") +
           (s.origin >= 0 && s.origin !== s.day ? '<span class="pill gold">Prévue ' + DAY_NAMES[s.origin] + "</span>" : "") +
           sesResults(s).map(function (r) { return '<span class="pill">' + esc(testById(r.t).name) + " " + resScore(r).txt + "</span>"; }).join("") +
           (sesNote(s) ? '<span class="sess-note">' + ic("edit") + esc(shorten(sesNote(s).x, 90)) + "</span>" : "") +
@@ -1293,7 +1566,7 @@
           return '<div class="wk-lb">' + esc(g.week.label) + "</div>" + g.ses.map(row).join("");
         }).join("") + "</details>";
     }
-    var nx = nextWeek(wk.mon);
+    var nx = nextWeek(wk.mon, activePlan() || wk.plan);
     if (nx && nx.tasks.length) {
       html += '<details class="card" data-k="next"' + detailsOpen("next", false) + "><summary>Semaine prochaine<span class=\"pill\">" + esc(shorten(nx.week.label, 28)) + "</span></summary>" +
         nx.tasks.map(function (t) { return '<div class="ref">' + inline(t.text) + "</div>"; }).join("") + "</details>";
@@ -1306,15 +1579,18 @@
       return '<button class="sector" data-go="sector" data-p=\'{"id":"' + s.id + '"}\'><span class="ic" style="background:' + s.color + '22;color:' + s.color + '">' +
         ic(s.icon) + '</span><span><span class="lb">' + s.label + '</span><span class="ds">' + (n ? n + " exercice" + (n > 1 ? "s" : "") + " à venir" : s.desc) + "</span></span></button>";
     }).join("");
+    harvestPlans();
+    var act = activePlan();
     var plans = allPlans().map(function (p) {
-      var pp = parsePlan(p);
-      var done = pp.tasks.filter(function (t) { return isTaskDone(p.id, t); }).length;
-      return '<button class="list-btn" data-go="plan" data-p=\'{"id":"' + esc(p.id) + '"}\'><span class="ic">' + ic("doc") + '</span><span><span class="t">' + esc(p.title) +
-        '</span><span class="s">' + (pp.tasks.length ? done + "/" + pp.tasks.length + " exercices faits" : "Document de référence") + '</span></span><span class="go">' + ic("next") + "</span></button>";
+      var pr = planProgress(p);
+      return '<button class="list-btn plan-btn ' + (act === p ? "on" : "") + '" data-go="plan" data-p=\'{"id":"' + esc(p.id) + '"}\'><span class="ic">' + ic("doc") + '</span><span class="pb"><span class="t">' + esc(p.title) +
+        (act === p ? ' <span class="pill">Plan suivi</span>' : "") + '</span><span class="s">' + (pr.total ? pr.pct + " % · " + pr.done + "/" + pr.total + " exercices faits" : "Document de référence") + "</span>" +
+        (pr.total ? progBar(pr.pct) : "") + '</span><span class="go">' + ic("next") + "</span></button>";
     }).join("");
     html += '<h2 class="sec-h">Par secteur</h2><div class="sector-grid">' + grid + '<button class="random" id="tRand"><span class="ic">' + ic("shuffle") +
       "</span><span>Secteur au hasard<small>Laisse l'appli choisir ta séance du jour</small></span></button></div>" +
       '<h2 class="sec-h">Mes plans</h2>' +
+      '<button class="btn gold" data-go="create" style="margin-bottom:12px">' + ic("plus") + "Créer mon entraînement</button>" +
       (plans || "<div class=\"card\"><div class=\"empty\">Aucun plan pour l'instant. Importe ton plan d'entraînement : il restera uniquement dans ce téléphone.</div></div>") +
       '<button class="btn" id="tFetch" style="margin-bottom:10px">' + ic("upload") + "Récupérer mes plans</button>" +
       '<div class="row" style="margin-top:4px"><button class="btn ghost" id="tImport">' + ic("upload") + 'Importer</button><button class="btn ghost" id="tAdd">' + ic("plus") + "Ajouter un exercice</button></div>" +
@@ -1567,8 +1843,14 @@
     });
     closeList(); closeTable();
     var isCustom = (plansState.custom || []).some(function (x) { return x.id === p.id; });
+    var prg = planProgress(p), followed = activePlan() === p;
     page(topbar("Plan", '<button class="icon-btn" id="pMenu" aria-label="Options">' + ic("list") + "</button>") +
+      (prg.total ? '<div class="card"><div class="week-h"><h2>Progression</h2><span class="pill">' + prg.pct + " %</span></div>" + progBar(prg.pct) +
+        '<p class="muted small" style="margin:8px 0 0">' + prg.done + "/" + prg.total + " exercices faits</p>" +
+        (followed ? '<p class="small" style="margin:10px 0 0;font-weight:800;color:var(--primary)">C\'est ton plan suivi : il remplit « Ma semaine ».</p>'
+          : '<button class="btn" id="pFollow" style="margin-top:12px">' + ic("target") + "Suivre ce plan</button>") + "</div>" : "") +
       '<div class="card doc">' + out.join("\n") + "</div>");
+    on("pFollow", "click", function () { plansState.active = p.id; persist("plans"); toast("Plan suivi : il remplit maintenant « Ma semaine »"); rerender(); });
     $$(".doc input.check").forEach(function (cb) {
       cb.addEventListener("change", function () {
         var k = cb.getAttribute("data-key"), t = pp.tasks.filter(function (x) { return x.key === k; })[0];
